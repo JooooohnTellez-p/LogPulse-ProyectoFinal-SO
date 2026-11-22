@@ -1,0 +1,12 @@
+build/
+data/
+output/
+logpulse
+loggen
+logpulse_tsan
+logpulse_dbg
+loggen_dbg
+*.o
+*.log
+*.log.*
+*.csv
