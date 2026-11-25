@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cerrno>
 #include <cstdio>
+#include <cstring>
 #include <fcntl.h>
 #include <filesystem>
 #include <iomanip>
@@ -367,6 +368,107 @@ bool export_metrics_csv(const std::string& path,
         return false;
     }
     return ok;
+}
+
+static void copy_cstr(char* dst, size_t dst_cap, const std::string& src) {
+    if (dst_cap == 0) {
+        return;
+    }
+    const size_t n = std::min(src.size(), dst_cap - 1);
+    if (n > 0) {
+        std::memcpy(dst, src.data(), n);
+    }
+    dst[n] = '\0';
+}
+
+void fill_shm_snapshot(const Metrics& m,
+                       const IoStats& stats,
+                       ShmMetricsSnapshot& out) {
+    std::memset(&out, 0, sizeof(out));
+
+    out.total_lines = m.total_lines;
+    out.valid_requests = m.valid_requests;
+    out.malformed_lines = m.malformed_lines;
+    out.lines_without_time = m.lines_without_time;
+    out.status_2xx = m.status_2xx;
+    out.status_3xx = m.status_3xx;
+    out.status_4xx = m.status_4xx;
+    out.status_5xx = m.status_5xx;
+    out.status_other = m.status_other;
+    out.total_bytes = m.total_bytes;
+
+    out.elapsed_sec = stats.elapsed_sec;
+    out.minor_faults = stats.minor_faults;
+    out.major_faults = stats.major_faults;
+    out.vmrss_before_kb = stats.vmrss_before_kb;
+    out.vmrss_after_kb = stats.vmrss_after_kb;
+    out.vmhwm_kb = stats.vmhwm_kb;
+    out.file_bytes = stats.file_bytes;
+
+    const auto ips = compute_top_ips(m, kMaxTopItems);
+    out.top_ip_count = static_cast<uint32_t>(std::min(ips.size(), kMaxTopItems));
+    for (uint32_t i = 0; i < out.top_ip_count; ++i) {
+        copy_cstr(out.top_ips[i].ip, kMaxIpLen, ips[i].ip);
+        out.top_ips[i].count = ips[i].count;
+    }
+
+    const auto urls = compute_top_urls(m, kMaxTopItems);
+    out.top_url_count = static_cast<uint32_t>(std::min(urls.size(), kMaxTopItems));
+    for (uint32_t i = 0; i < out.top_url_count; ++i) {
+        copy_cstr(out.top_urls[i].url, kMaxUrlLen, urls[i].url);
+        out.top_urls[i].count = urls[i].count;
+    }
+
+    const auto slow = compute_top_slow_urls(m, kMaxTopItems);
+    out.top_slow_count = static_cast<uint32_t>(std::min(slow.size(), kMaxTopItems));
+    for (uint32_t i = 0; i < out.top_slow_count; ++i) {
+        copy_cstr(out.top_slow_urls[i].url, kMaxUrlLen, slow[i].url);
+        out.top_slow_urls[i].avg_time = slow[i].avg_time;
+        out.top_slow_urls[i].count = slow[i].count;
+    }
+}
+
+void merge_shm_snapshot(const ShmMetricsSnapshot& snap,
+                        Metrics& dst_metrics,
+                        IoStats& dst_stats,
+                        bool is_first) {
+    dst_metrics.total_lines += snap.total_lines;
+    dst_metrics.valid_requests += snap.valid_requests;
+    dst_metrics.malformed_lines += snap.malformed_lines;
+    dst_metrics.lines_without_time += snap.lines_without_time;
+    dst_metrics.status_2xx += snap.status_2xx;
+    dst_metrics.status_3xx += snap.status_3xx;
+    dst_metrics.status_4xx += snap.status_4xx;
+    dst_metrics.status_5xx += snap.status_5xx;
+    dst_metrics.status_other += snap.status_other;
+    dst_metrics.total_bytes += snap.total_bytes;
+
+    const uint32_t nip = std::min<uint32_t>(snap.top_ip_count, static_cast<uint32_t>(kMaxTopItems));
+    for (uint32_t i = 0; i < nip; ++i) {
+        dst_metrics.ip_counts[std::string(snap.top_ips[i].ip)] += snap.top_ips[i].count;
+    }
+
+    const uint32_t nurl = std::min<uint32_t>(snap.top_url_count, static_cast<uint32_t>(kMaxTopItems));
+    for (uint32_t i = 0; i < nurl; ++i) {
+        dst_metrics.url_counts[std::string(snap.top_urls[i].url)] += snap.top_urls[i].count;
+    }
+
+    const uint32_t nslow = std::min<uint32_t>(snap.top_slow_count, static_cast<uint32_t>(kMaxTopItems));
+    for (uint32_t i = 0; i < nslow; ++i) {
+        UrlLatency& lat = dst_metrics.url_latencies[std::string(snap.top_slow_urls[i].url)];
+        lat.total_time += snap.top_slow_urls[i].avg_time * static_cast<double>(snap.top_slow_urls[i].count);
+        lat.count += snap.top_slow_urls[i].count;
+    }
+
+    if (is_first) {
+        dst_stats.vmrss_before_kb = snap.vmrss_before_kb;
+    }
+    dst_stats.elapsed_sec += snap.elapsed_sec;
+    dst_stats.minor_faults += snap.minor_faults;
+    dst_stats.major_faults += snap.major_faults;
+    dst_stats.file_bytes += snap.file_bytes;
+    dst_stats.vmrss_after_kb = snap.vmrss_after_kb;
+    dst_stats.vmhwm_kb = std::max(dst_stats.vmhwm_kb, snap.vmhwm_kb);
 }
 
 }  // namespace logpulse

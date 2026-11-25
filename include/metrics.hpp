@@ -1,6 +1,7 @@
 #ifndef LOGPULSE_METRICS_HPP
 #define LOGPULSE_METRICS_HPP
 
+#include "ipc.hpp"
 #include "types.hpp"
 
 #include <cstddef>
@@ -31,6 +32,15 @@ void print_io_comparison(const Metrics& mmap_metrics,
 bool export_metrics_csv(const std::string& path,
                         const Metrics& m,
                         const IoStats& stats);
+
+void fill_shm_snapshot(const Metrics& m,
+                       const IoStats& stats,
+                       ShmMetricsSnapshot& out);
+
+void merge_shm_snapshot(const ShmMetricsSnapshot& snap,
+                        Metrics& dst_metrics,
+                        IoStats& dst_stats,
+                        bool is_first);
 
 }  // namespace logpulse
 
