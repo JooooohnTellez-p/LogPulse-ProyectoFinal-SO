@@ -84,6 +84,7 @@ struct CliOptions {
     RunMode run_mode = RunMode::Lote;
     IoMode io_mode = IoMode::Mmap;
     int num_threads = 4;
+    bool multiprocess = false;
     std::string csv_path;
     std::vector<std::string> input_files;
 };

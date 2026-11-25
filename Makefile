@@ -5,7 +5,7 @@ LDFLAGS  := -pthread -lncurses
 TSAN_FLAGS := -std=c++17 -O1 -g -Wall -Wextra -fsanitize=thread -pthread -Iinclude
 DBG_FLAGS  := -std=c++17 -O1 -g -Wall -Wextra -pthread -Iinclude
 
-LOGPULSE_SRCS := src/main.cpp src/parser.cpp src/metrics.cpp src/reader.cpp src/worker.cpp src/ipc.cpp
+LOGPULSE_SRCS := src/main.cpp src/parser.cpp src/metrics.cpp src/reader.cpp src/worker.cpp src/ipc.cpp src/coordinator.cpp
 LOGPULSE_OBJS := $(patsubst src/%.cpp,build/%.o,$(LOGPULSE_SRCS))
 
 .PHONY: all clean gen run compare tsan valgrind

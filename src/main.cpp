@@ -1,3 +1,4 @@
+#include "coordinator.hpp"
 #include "metrics.hpp"
 #include "types.hpp"
 #include "worker.hpp"
@@ -14,13 +15,14 @@ namespace {
 using namespace logpulse;
 
 void print_usage(const char* prog) {
-    std::cout << "Uso: " << prog << " [-m lote|vivo] [-t N] [--io mmap|read|compare] [--csv ruta] archivo1 [archivo2 ...]\n"
+    std::cout << "Uso: " << prog << " [-m lote|vivo] [-t N] [--io mmap|read|compare] [--multiproceso] [--csv ruta] archivo1 [archivo2 ...]\n"
               << "Opciones:\n"
-              << "  -m <lote|vivo>          Modo de ejecucion (defecto: lote)\n"
-              << "  -t <N>                  Numero de hilos parseadores por archivo, 1..16 (defecto: 4)\n"
+              << "  -m <lote|vivo>           Modo de ejecucion (defecto: lote)\n"
+              << "  -t <N>                   Numero de hilos parseadores por archivo, 1..16 (defecto: 4)\n"
               << "  --io <mmap|read|compare> Estrategia de lectura en modo lote (defecto: mmap)\n"
-              << "  --csv <archivo.csv>     Exportar metricas actuales a CSV\n"
-              << "  -h, --help              Mostrar esta ayuda\n";
+              << "  --multiproceso           Forzar coordinador fork() + SHM + pipe aun con 1 archivo\n"
+              << "  --csv <archivo.csv>      Exportar metricas actuales a CSV\n"
+              << "  -h, --help               Mostrar esta ayuda\n";
 }
 
 bool parse_int_range(const char* s, int min_v, int max_v, int& out) {
@@ -85,6 +87,8 @@ bool parse_cli(int argc, char* argv[], CliOptions& opts, bool& show_help) {
                 std::cerr << "Error: estrategia --io invalida '" << val << "'.\n";
                 return false;
             }
+        } else if (arg == "--multiproceso") {
+            opts.multiprocess = true;
         } else if (arg == "--csv") {
             if (i + 1 >= argc) {
                 std::cerr << "Error: --csv requiere una ruta de archivo.\n";
@@ -106,19 +110,30 @@ bool parse_cli(int argc, char* argv[], CliOptions& opts, bool& show_help) {
     return true;
 }
 
-bool analyze_files(const std::vector<std::string>& files,
+bool analyze_files(const CliOptions& opts,
                    IoMode io_mode,
-                   int num_threads,
                    Metrics& total_metrics,
-                   IoStats& total_stats) {
+                   IoStats& total_stats,
+                   bool& out_is_child,
+                   int& out_child_exit) {
+    out_is_child = false;
+    out_child_exit = 0;
+
+    if (opts.multiprocess || opts.input_files.size() > 1) {
+        return run_multiprocess_batch(
+            opts.input_files, io_mode, opts.num_threads, total_metrics, total_stats,
+            out_is_child, out_child_exit);
+    }
+
     total_metrics = Metrics{};
     total_stats = IoStats{};
 
-    for (size_t i = 0; i < files.size(); ++i) {
+    for (size_t i = 0; i < opts.input_files.size(); ++i) {
         Metrics file_metrics;
         IoStats file_stats;
-        if (!run_batch_analysis(files[i], io_mode, num_threads, file_metrics, file_stats)) {
-            std::cerr << "Error procesando archivo: " << files[i] << "\n";
+        if (!run_batch_analysis(
+                opts.input_files[i], io_mode, opts.num_threads, file_metrics, file_stats)) {
+            std::cerr << "Error procesando archivo: " << opts.input_files[i] << "\n";
             return false;
         }
 
@@ -157,16 +172,29 @@ int main(int argc, char* argv[]) {
         return 2;
     }
 
+    bool is_child = false;
+    int child_exit = 0;
+
     if (opts.io_mode == IoMode::Compare) {
         Metrics mmap_metrics;
         IoStats mmap_stats;
-        if (!analyze_files(opts.input_files, IoMode::Mmap, opts.num_threads, mmap_metrics, mmap_stats)) {
+        bool ok_mmap = analyze_files(
+            opts, IoMode::Mmap, mmap_metrics, mmap_stats, is_child, child_exit);
+        if (is_child) {
+            return child_exit;
+        }
+        if (!ok_mmap) {
             return 1;
         }
 
         Metrics read_metrics;
         IoStats read_stats;
-        if (!analyze_files(opts.input_files, IoMode::Read, opts.num_threads, read_metrics, read_stats)) {
+        bool ok_read = analyze_files(
+            opts, IoMode::Read, read_metrics, read_stats, is_child, child_exit);
+        if (is_child) {
+            return child_exit;
+        }
+        if (!ok_read) {
             return 1;
         }
 
@@ -184,7 +212,11 @@ int main(int argc, char* argv[]) {
 
     Metrics metrics;
     IoStats stats;
-    if (!analyze_files(opts.input_files, opts.io_mode, opts.num_threads, metrics, stats)) {
+    bool ok = analyze_files(opts, opts.io_mode, metrics, stats, is_child, child_exit);
+    if (is_child) {
+        return child_exit;
+    }
+    if (!ok) {
         return 1;
     }
 
