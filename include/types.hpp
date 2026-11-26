@@ -86,6 +86,7 @@ struct CliOptions {
     int num_threads = 4;
     int duration_sec = 0;
     bool multiprocess = false;
+    bool no_tui = false;
     std::string csv_path;
     std::vector<std::string> input_files;
 };

@@ -8,6 +8,7 @@
 #include <iostream>
 #include <string>
 #include <string_view>
+#include <unistd.h>
 #include <vector>
 
 namespace {
@@ -15,13 +16,14 @@ namespace {
 using namespace logpulse;
 
 void print_usage(const char* prog) {
-    std::cout << "Uso: " << prog << " [-m lote|vivo] [-t N] [--io mmap|read|compare] [--multiproceso] [--duracion S] [--csv ruta] archivo1 [archivo2 ...]\n"
+    std::cout << "Uso: " << prog << " [-m lote|vivo] [-t N] [--io mmap|read|compare] [--multiproceso] [--duracion S] [--no-tui] [--csv ruta] archivo1 [archivo2 ...]\n"
               << "Opciones:\n"
               << "  -m <lote|vivo>           Modo de ejecucion (defecto: lote)\n"
               << "  -t <N>                   Numero de hilos parseadores por archivo, 1..16 (defecto: 4)\n"
               << "  --io <mmap|read|compare> Estrategia de lectura en modo lote (defecto: mmap)\n"
               << "  --multiproceso           Forzar coordinador fork() + SHM + pipe en modo lote\n"
-              << "  --duracion <S>           Segundos maximos en modo vivo, 0 = hasta Ctrl+C (defecto: 0)\n"
+              << "  --duracion <S>           Segundos maximos en modo vivo, 0 = hasta Ctrl+C/q (defecto: 0)\n"
+              << "  --no-tui                 Desactivar panel ncurses e imprimir salida en texto plano\n"
               << "  --csv <archivo.csv>      Exportar metricas actuales a CSV\n"
               << "  -h, --help               Mostrar esta ayuda\n";
 }
@@ -90,6 +92,8 @@ bool parse_cli(int argc, char* argv[], CliOptions& opts, bool& show_help) {
             }
         } else if (arg == "--multiproceso") {
             opts.multiprocess = true;
+        } else if (arg == "--no-tui") {
+            opts.no_tui = true;
         } else if (arg == "--duracion") {
             if (i + 1 >= argc) {
                 std::cerr << "Error: --duracion requiere segundos >= 0.\n";
@@ -122,6 +126,7 @@ bool parse_cli(int argc, char* argv[], CliOptions& opts, bool& show_help) {
 
 bool analyze_files(const CliOptions& opts,
                    IoMode io_mode,
+                   bool use_tui,
                    Metrics& total_metrics,
                    IoStats& total_stats,
                    bool& out_is_child,
@@ -129,10 +134,17 @@ bool analyze_files(const CliOptions& opts,
     out_is_child = false;
     out_child_exit = 0;
 
-    if (opts.multiprocess || opts.input_files.size() > 1) {
+    if (use_tui || opts.multiprocess || opts.input_files.size() > 1) {
         return run_multiprocess_batch(
-            opts.input_files, io_mode, opts.num_threads, total_metrics, total_stats,
-            out_is_child, out_child_exit);
+            opts.input_files,
+            io_mode,
+            opts.num_threads,
+            use_tui,
+            opts.csv_path,
+            total_metrics,
+            total_stats,
+            out_is_child,
+            out_child_exit);
     }
 
     total_metrics = Metrics{};
@@ -175,6 +187,9 @@ int main(int argc, char* argv[]) {
         return 0;
     }
 
+    const bool tty_ok = (::isatty(STDIN_FILENO) == 1) && (::isatty(STDOUT_FILENO) == 1);
+    const bool use_tui = !opts.no_tui && tty_ok && (opts.io_mode != IoMode::Compare);
+
     bool is_child = false;
     int child_exit = 0;
 
@@ -185,6 +200,8 @@ int main(int argc, char* argv[]) {
             opts.input_files,
             opts.num_threads,
             opts.duration_sec,
+            use_tui,
+            opts.csv_path,
             live_metrics,
             live_stats,
             is_child,
@@ -193,12 +210,16 @@ int main(int argc, char* argv[]) {
             return child_exit;
         }
 
-        print_metrics_report(live_metrics, live_stats, "Modo En Vivo (inotify + SHM)", opts.num_threads);
+        if (!use_tui) {
+            print_metrics_report(live_metrics, live_stats, "Modo En Vivo (inotify + SHM)", opts.num_threads);
+        }
         if (!opts.csv_path.empty()) {
             if (!export_metrics_csv(opts.csv_path, live_metrics, live_stats)) {
                 return 1;
             }
-            std::cout << "[logpulse] CSV exportado en: " << opts.csv_path << "\n";
+            if (!use_tui) {
+                std::cout << "[logpulse] CSV exportado en: " << opts.csv_path << "\n";
+            }
         }
         return ok ? 0 : 1;
     }
@@ -207,7 +228,7 @@ int main(int argc, char* argv[]) {
         Metrics mmap_metrics;
         IoStats mmap_stats;
         bool ok_mmap = analyze_files(
-            opts, IoMode::Mmap, mmap_metrics, mmap_stats, is_child, child_exit);
+            opts, IoMode::Mmap, false, mmap_metrics, mmap_stats, is_child, child_exit);
         if (is_child) {
             return child_exit;
         }
@@ -218,7 +239,7 @@ int main(int argc, char* argv[]) {
         Metrics read_metrics;
         IoStats read_stats;
         bool ok_read = analyze_files(
-            opts, IoMode::Read, read_metrics, read_stats, is_child, child_exit);
+            opts, IoMode::Read, false, read_metrics, read_stats, is_child, child_exit);
         if (is_child) {
             return child_exit;
         }
@@ -240,7 +261,7 @@ int main(int argc, char* argv[]) {
 
     Metrics metrics;
     IoStats stats;
-    bool ok = analyze_files(opts, opts.io_mode, metrics, stats, is_child, child_exit);
+    bool ok = analyze_files(opts, opts.io_mode, use_tui, metrics, stats, is_child, child_exit);
     if (is_child) {
         return child_exit;
     }
@@ -248,15 +269,19 @@ int main(int argc, char* argv[]) {
         return 1;
     }
 
-    const std::string label =
-        (opts.io_mode == IoMode::Mmap) ? "Modo Lote (mmap)" : "Modo Lote (read)";
-    print_metrics_report(metrics, stats, label, opts.num_threads);
+    if (!use_tui) {
+        const std::string label =
+            (opts.io_mode == IoMode::Mmap) ? "Modo Lote (mmap)" : "Modo Lote (read)";
+        print_metrics_report(metrics, stats, label, opts.num_threads);
+    }
 
     if (!opts.csv_path.empty()) {
         if (!export_metrics_csv(opts.csv_path, metrics, stats)) {
             return 1;
         }
-        std::cout << "[logpulse] CSV exportado en: " << opts.csv_path << "\n";
+        if (!use_tui) {
+            std::cout << "[logpulse] CSV exportado en: " << opts.csv_path << "\n";
+        }
     }
 
     return 0;
