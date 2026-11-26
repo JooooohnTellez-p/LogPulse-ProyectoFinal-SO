@@ -8,7 +8,7 @@ DBG_FLAGS  := -std=c++17 -O1 -g -Wall -Wextra -pthread -Iinclude
 LOGPULSE_SRCS := src/main.cpp src/parser.cpp src/metrics.cpp src/reader.cpp src/worker.cpp src/ipc.cpp src/coordinator.cpp src/live_watcher.cpp src/signals.cpp src/tui.cpp src/instance_lock.cpp
 LOGPULSE_OBJS := $(patsubst src/%.cpp,build/%.o,$(LOGPULSE_SRCS))
 
-.PHONY: all clean gen run compare tsan valgrind
+.PHONY: all clean gen run compare bench tsan valgrind
 
 all: logpulse loggen
 
@@ -36,6 +36,9 @@ compare: all
 	@if [ ! -f data/access_1m.log ]; then $(MAKE) gen; fi
 	mkdir -p output
 	./logpulse -m lote -t 4 --io compare --csv output/metrics_1m.csv data/access_1m.log
+
+bench: all
+	./scripts/run_benchmarks.sh
 
 tsan:
 	$(CXX) $(TSAN_FLAGS) $(LOGPULSE_SRCS) -o logpulse_tsan -fsanitize=thread $(LDFLAGS)

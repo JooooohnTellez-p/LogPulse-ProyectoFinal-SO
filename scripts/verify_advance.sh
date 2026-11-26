@@ -4,7 +4,7 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT_DIR"
 
-echo "=== [1/9] Compilacion limpia sin advertencias ==="
+echo "=== [1/11] Compilacion limpia sin advertencias ==="
 make clean
 build_out="$(make 2>&1)"
 echo "$build_out"
@@ -13,7 +13,7 @@ if echo "$build_out" | grep -qi "warning:"; then
     exit 1
 fi
 
-echo "=== [2/9] Generacion de 1 000 000 de lineas (make gen) ==="
+echo "=== [2/11] Generacion de 1 000 000 de lineas (make gen) ==="
 make gen
 line_count="$(wc -l < data/access_1m.log)"
 echo "Lineas en data/access_1m.log: $line_count"
@@ -22,9 +22,9 @@ if [ "$line_count" -ne 1000000 ]; then
     exit 1
 fi
 
-echo "=== [3/9] Modo lote 1M lineas + comparativa mmap vs read + CSV ==="
+echo "=== [3/11] Modo lote 1M lineas + comparativa mmap vs read + CSV ==="
 mkdir -p output
-cmp_out="$(./logpulse -m lote -t 4 --io compare --csv output/metrics_1m.csv data/access_1m.log)"
+cmp_out="$(./logpulse -m lote -t 4 --no-lock --io compare --csv output/metrics_1m.csv data/access_1m.log)"
 echo "$cmp_out"
 echo "$cmp_out" | grep -q "Coincidencia exacta de metricas: SI"
 [ -s output/metrics_1m.csv ]
@@ -33,7 +33,7 @@ grep -q "^top_ip," output/metrics_1m.csv
 grep -q "^top_url," output/metrics_1m.csv
 grep -q "^top_slow_url," output/metrics_1m.csv
 
-echo "=== [4/9] Prueba de rotacion (loggen --rotar) y archivo vacio ==="
+echo "=== [4/11] Prueba de rotacion (loggen --rotar) y archivo vacio ==="
 ./loggen -o data/rot_test.log -n 1000 --rotar 400
 [ -f data/rot_test.log ]
 [ -f data/rot_test.log.1 ]
@@ -46,21 +46,21 @@ fi
 rm -f data/rot_test.log data/rot_test.log.1
 
 : > data/empty_test.log
-./logpulse -m lote -t 2 --io mmap data/empty_test.log >/dev/null
-./logpulse -m lote -t 2 --io read data/empty_test.log >/dev/null
+./logpulse -m lote -t 2 --no-tui --no-lock --io mmap data/empty_test.log >/dev/null
+./logpulse -m lote -t 2 --no-tui --no-lock --io read data/empty_test.log >/dev/null
 rm -f data/empty_test.log
 echo "Rotacion (inodos $inode_old -> $inode_cur) y archivo vacio verificados OK."
 
-echo "=== [5/9] ThreadSanitizer (-fsanitize=thread) ==="
+echo "=== [5/11] ThreadSanitizer (-fsanitize=thread) ==="
 make tsan
 ./loggen -o data/tsan_test.log -n 30000 >/dev/null
 set +e
-tsan_out="$(./logpulse_tsan -m lote -t 4 --io compare data/tsan_test.log 2>&1)"
+tsan_out="$(./logpulse_tsan -m lote -t 4 --no-tui --no-lock --io compare data/tsan_test.log 2>&1)"
 tsan_rc=$?
 set -e
 if [ "$tsan_rc" -ne 0 ] && echo "$tsan_out" | grep -q "unexpected memory mapping"; then
     echo "[tsan] ASLR conflictivo detectado; ejecutando con setarch $(uname -m) -R..."
-    setarch "$(uname -m)" -R ./logpulse_tsan -m lote -t 4 --io compare data/tsan_test.log >/dev/null
+    setarch "$(uname -m)" -R ./logpulse_tsan -m lote -t 4 --no-tui --no-lock --io compare data/tsan_test.log >/dev/null
 else
     echo "$tsan_out" >/dev/null
     if [ "$tsan_rc" -ne 0 ]; then
@@ -71,20 +71,20 @@ fi
 rm -f data/tsan_test.log
 echo "ThreadSanitizer: 0 condiciones de carrera."
 
-echo "=== [6/9] Valgrind (--leak-check=full, lote + vivo sin fugas) ==="
+echo "=== [6/11] Valgrind (--leak-check=full, lote + vivo sin fugas) ==="
 make valgrind
 valgrind --leak-check=full --show-leak-kinds=all --errors-for-leak-kinds=all --error-exitcode=1 \
     ./loggen_dbg -o data/vg_test.log -n 10000 >/dev/null
 valgrind --leak-check=full --show-leak-kinds=all --errors-for-leak-kinds=all --error-exitcode=1 \
-    ./logpulse_dbg -m lote -t 4 --io mmap --csv output/vg_test.csv data/vg_test.log >/dev/null
+    ./logpulse_dbg -m lote -t 4 --no-tui --no-lock --io mmap --csv output/vg_test.csv data/vg_test.log >/dev/null
 valgrind --leak-check=full --show-leak-kinds=all --errors-for-leak-kinds=all --error-exitcode=1 \
-    ./logpulse_dbg -m lote -t 4 --io read data/vg_test.log >/dev/null
+    ./logpulse_dbg -m lote -t 4 --no-tui --no-lock --io read data/vg_test.log >/dev/null
 valgrind --leak-check=full --show-leak-kinds=all --errors-for-leak-kinds=all --error-exitcode=1 \
-    ./logpulse_dbg -m vivo -t 2 --duracion 1 data/vg_test.log >/dev/null
+    ./logpulse_dbg -m vivo -t 2 --no-tui --no-lock --duracion 1 data/vg_test.log >/dev/null
 rm -f data/vg_test.log output/vg_test.csv
 echo "Valgrind: 0 fugas y 0 errores en loggen, mmap+CSV, read y modo vivo."
 
-echo "=== [7/9] Verificacion de diagrama PDF de 1 pagina ==="
+echo "=== [7/11] Verificacion de diagrama PDF de 1 pagina ==="
 [ -f arquitectura_avance.pdf ]
 pdf_pages="$(pdfinfo arquitectura_avance.pdf | awk '/^Pages:/ {print $2}')"
 echo "Paginas en arquitectura_avance.pdf: $pdf_pages"
@@ -93,29 +93,21 @@ if [ "$pdf_pages" -ne 1 ]; then
     exit 1
 fi
 
-echo "=== [8/9] Coordinador multiproceso en lote (fork, waitpid, SHM, sem, pipe) ==="
+echo "=== [8/11] Coordinador multiproceso en lote (fork, waitpid, SHM, sem, pipe) ==="
 ./loggen -o data/mp_1.log -n 10000 --seed 101 >/dev/null
 ./loggen -o data/mp_2.log -n 10000 --seed 202 >/dev/null
-./logpulse -m lote -t 2 --multiproceso --csv output/mp_test.csv data/mp_1.log data/mp_2.log >/dev/null
+./logpulse -m lote -t 2 --no-tui --no-lock --multiproceso --csv output/mp_test.csv data/mp_1.log data/mp_2.log >/dev/null
 grep -q "^summary,total_lines,20000," output/mp_test.csv
-shm_leftover="$(ls /dev/shm/logpulse_shm_* 2>/dev/null || true)"
-if [ -n "$shm_leftover" ]; then
-    echo "ERROR: Quedaron segmentos residuales en /dev/shm: $shm_leftover"
-    exit 1
-fi
+[ -z "$(ls /dev/shm/logpulse_shm_* 2>/dev/null || true)" ]
 valgrind --leak-check=full --show-leak-kinds=all --errors-for-leak-kinds=all --error-exitcode=1 \
-    ./logpulse_dbg -m lote -t 2 --multiproceso data/mp_1.log data/mp_2.log >/dev/null
-shm_leftover_vg="$(ls /dev/shm/logpulse_shm_* 2>/dev/null || true)"
-if [ -n "$shm_leftover_vg" ]; then
-    echo "ERROR: Quedaron segmentos residuales tras valgrind: $shm_leftover_vg"
-    exit 1
-fi
+    ./logpulse_dbg -m lote -t 2 --no-tui --no-lock --multiproceso data/mp_1.log data/mp_2.log >/dev/null
+[ -z "$(ls /dev/shm/logpulse_shm_* 2>/dev/null || true)" ]
 rm -f data/mp_1.log data/mp_2.log output/mp_test.csv
 echo "Multiproceso IPC (20000 lineas), /dev/shm limpio y Valgrind padre+hijos sin fugas OK."
 
-echo "=== [9/9] Modo en vivo: rotacion sin perdida de lineas y deteccion de kill -9 ==="
+echo "=== [9/11] Modo en vivo: rotacion sin perdida de lineas y deteccion de kill -9 ==="
 rm -f data/live_test.log data/live_test.log.1 output/live_test.csv
-./logpulse -m vivo -t 2 --duracion 3 --csv output/live_test.csv data/live_test.log >/dev/null &
+./logpulse -m vivo -t 2 --no-tui --no-lock --duracion 3 --csv output/live_test.csv data/live_test.log >/dev/null &
 lp_pid=$!
 sleep 0.3
 ./loggen -o data/live_test.log -n 1200 -r 900 --rotar 400 >/dev/null
@@ -126,7 +118,7 @@ rm -f data/live_test.log data/live_test.log.1 output/live_test.csv
 
 rm -f data/kill_test.log
 : > data/kill_test.log
-./logpulse -m vivo -t 2 --duracion 4 data/kill_test.log > output/kill_test.out 2>&1 &
+./logpulse -m vivo -t 2 --no-tui --no-lock --duracion 4 data/kill_test.log > output/kill_test.out 2>&1 &
 lp_kill_pid=$!
 worker_pid=""
 for _ in $(seq 1 30); do
@@ -150,5 +142,106 @@ grep -q "ALERTA: Trabajador 0 (PID=$worker_pid) terminado por senal 9" output/ki
 [ -z "$(ls /dev/shm/logpulse_shm_* 2>/dev/null || true)" ]
 rm -f data/kill_test.log output/kill_test.out
 echo "Modo vivo (1200/1200 lineas tras rotaciones, deteccion kill -9 -> rc=$kill_rc, /dev/shm limpio) OK."
+
+echo "=== [10/11] Extension flock: bloqueo de instancia unica ==="
+rm -f data/lock_test.log /tmp/logpulse_test.lock
+: > data/lock_test.log
+./logpulse -m vivo -t 2 --no-tui --duracion 2 --lock-file /tmp/logpulse_test.lock data/lock_test.log >/dev/null &
+lock_pid=$!
+for _ in $(seq 1 30); do
+    [ -f /tmp/logpulse_test.lock ] && break
+    sleep 0.05
+done
+set +e
+./logpulse -m lote -t 1 --no-tui --lock-file /tmp/logpulse_test.lock data/lock_test.log >/dev/null 2>&1
+dup_rc=$?
+set -e
+if [ "$dup_rc" -ne 3 ]; then
+    echo "ERROR: Segunda instancia debia fallar con codigo 3, retorno $dup_rc"
+    kill "$lock_pid" 2>/dev/null || true
+    wait "$lock_pid" 2>/dev/null || true
+    exit 1
+fi
+wait "$lock_pid"
+[ ! -e /tmp/logpulse_test.lock ]
+rm -f data/lock_test.log
+echo "Bloqueo flock (segunda instancia rechazada rc=$dup_rc y archivo de bloqueo liberado) OK."
+
+echo "=== [11/11] Panel ncurses interactivo via PTY real (teclas p, e, q) ==="
+rm -f data/tui_test.log output/tui_test.csv /tmp/logpulse_tui.lock
+python3 - <<'PY'
+import fcntl, os, pty, select, struct, subprocess, termios, time
+
+master_fd, slave_fd = pty.openpty()
+fcntl.ioctl(slave_fd, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 110, 0, 0))
+
+env = os.environ.copy()
+env["TERM"] = "xterm-256color"
+
+def preexec():
+    os.setsid()
+    fcntl.ioctl(slave_fd, termios.TIOCSCTTY, 0)
+
+proc = subprocess.Popen(
+    [
+        "./logpulse", "-m", "vivo", "-t", "2",
+        "--csv", "output/tui_test.csv",
+        "--lock-file", "/tmp/logpulse_tui.lock",
+        "data/tui_test.log",
+    ],
+    stdin=slave_fd,
+    stdout=slave_fd,
+    stderr=slave_fd,
+    preexec_fn=preexec,
+    env=env,
+    close_fds=True,
+)
+os.close(slave_fd)
+
+chunks = []
+def drain(duration):
+    end = time.monotonic() + duration
+    while time.monotonic() < end:
+        r, _, _ = select.select([master_fd], [], [], 0.05)
+        if master_fd in r:
+            try:
+                data = os.read(master_fd, 4096)
+                if not data:
+                    break
+                chunks.append(data)
+            except OSError:
+                break
+
+drain(0.35)
+subprocess.run(
+    ["./loggen", "-o", "data/tui_test.log", "-n", "200", "-r", "1000"],
+    check=True,
+    stdout=subprocess.DEVNULL,
+)
+drain(0.6)
+os.write(master_fd, b"p")
+drain(0.25)
+os.write(master_fd, b"p")
+drain(0.25)
+os.write(master_fd, b"e")
+drain(0.35)
+os.write(master_fd, b"q")
+
+rc = proc.wait(timeout=5)
+drain(0.1)
+os.close(master_fd)
+
+rendered = b"".join(chunks).decode("utf-8", errors="ignore")
+assert rc == 0, f"TUI exited with {rc}"
+assert "LogPulse" in rendered, "Missing LogPulse header in ncurses PTY output"
+assert "PAUSADO" in rendered, "Missing PAUSADO state after pressing p"
+assert "CSV exportado" in rendered, "Missing CSV export confirmation after pressing e"
+print("PTY ncurses render + p/e/q ok")
+PY
+grep -q "^summary,total_lines,200," output/tui_test.csv
+[ -z "$(ls /dev/shm/logpulse_shm_* 2>/dev/null || true)" ]
+[ ! -e /tmp/logpulse_tui.lock ]
+rm -f data/tui_test.log output/tui_test.csv
+echo "Panel ncurses PTY (teclas p, e, q, CSV 200 lineas y limpieza) OK."
 
 echo "=== VERIFICACION COMPLETA DEL AVANCE: EXITOSA ==="
