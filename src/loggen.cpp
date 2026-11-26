@@ -19,9 +19,14 @@
 namespace {
 
 volatile std::sig_atomic_t g_stop_requested = 0;
+volatile std::sig_atomic_t g_rotate_requested = 0;
 
 void handle_signal(int /*sig*/) {
     g_stop_requested = 1;
+}
+
+void handle_rotate_signal(int /*sig*/) {
+    g_rotate_requested = 1;
 }
 
 bool write_all(int fd, const char* data, size_t len) {
@@ -76,6 +81,7 @@ struct GeneratorConfig {
     uint64_t num_lines = 1000000;
     double rate_lps = 0.0;
     bool rotate = false;
+    bool append = false;
     uint64_t rotate_every = 5000;
     double malformed_pct = 0.5;
     double no_time_pct = 0.5;
@@ -89,6 +95,7 @@ void print_usage(const char* prog) {
               << "  -n <lineas>           Cantidad de lineas a generar, 0 = continuo (defecto: 1000000)\n"
               << "  -r <rate>             Tasa en lineas por segundo, 0 = maxima velocidad (defecto: 0)\n"
               << "  --rotar [cada_N]      Rotar archivo via rename() cada N lineas (defecto: 5000)\n"
+              << "  --append              Abrir archivo existente en modo append sin truncar\n"
               << "  --malformed-pct <p>   Porcentaje de lineas mal formadas (defecto: 0.5)\n"
               << "  --no-time-pct <p>     Porcentaje de lineas sin tiempo final (defecto: 0.5)\n"
               << "  --seed <n>            Semilla PRNG (defecto: 20261122)\n"
@@ -154,6 +161,8 @@ bool parse_args(int argc, char* argv[], GeneratorConfig& cfg, bool& show_help) {
                 }
                 cfg.rotate_every = every;
             }
+        } else if (arg == "--append") {
+            cfg.append = true;
         } else if (arg == "--malformed-pct") {
             if (i + 1 >= argc) {
                 std::cerr << "Error: --malformed-pct requiere un valor.\n";
@@ -221,8 +230,9 @@ std::vector<std::string> build_ip_pool() {
     return ips;
 }
 
-int open_output_file(const std::string& path) {
-    int fd = ::open(path.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
+int open_output_file(const std::string& path, bool append) {
+    const int flags = O_WRONLY | O_CREAT | (append ? O_APPEND : O_TRUNC);
+    int fd = ::open(path.c_str(), flags, 0644);
     if (fd < 0) {
         std::perror(("open(" + path + ")").c_str());
     }
@@ -249,6 +259,11 @@ int main(int argc, char* argv[]) {
     sigaction(SIGINT, &sa, nullptr);
     sigaction(SIGTERM, &sa, nullptr);
 
+    struct sigaction sa_usr1 {};
+    sa_usr1.sa_handler = handle_rotate_signal;
+    sigemptyset(&sa_usr1.sa_mask);
+    sigaction(SIGUSR1, &sa_usr1, nullptr);
+
     std::error_code ec;
     std::filesystem::path out_fs_path(cfg.output_path);
     if (out_fs_path.has_parent_path()) {
@@ -259,7 +274,7 @@ int main(int argc, char* argv[]) {
         }
     }
 
-    int fd = open_output_file(cfg.output_path);
+    int fd = open_output_file(cfg.output_path, cfg.append);
     if (fd < 0) {
         return 1;
     }
@@ -449,7 +464,8 @@ int main(int argc, char* argv[]) {
             out_buf.clear();
         }
 
-        if (cfg.rotate && since_rotate >= cfg.rotate_every) {
+        if ((cfg.rotate && since_rotate >= cfg.rotate_every) || g_rotate_requested) {
+            g_rotate_requested = 0;
             if (!out_buf.empty()) {
                 if (!write_all(fd, out_buf.data(), out_buf.size())) {
                     ::close(fd);
@@ -462,7 +478,7 @@ int main(int argc, char* argv[]) {
                 std::perror("rename");
                 return 1;
             }
-            fd = open_output_file(cfg.output_path);
+            fd = open_output_file(cfg.output_path, false);
             if (fd < 0) {
                 return 1;
             }
@@ -496,7 +512,7 @@ int main(int argc, char* argv[]) {
     std::cout << "[loggen] Generadas " << generated << " lineas ("
               << malformed_count << " mal formadas) en " << cfg.output_path
               << " (" << elapsed << " s";
-    if (cfg.rotate) {
+    if (cfg.rotate || rotations > 0) {
         std::cout << ", rotaciones: " << rotations;
     }
     std::cout << ")\n";

@@ -58,6 +58,16 @@ struct ShmMetricsSnapshot {
 
     uint32_t top_slow_count;
     ShmTopSlowUrl top_slow_urls[kMaxTopItems];
+
+    uint64_t rotation_count;
+};
+
+enum class WorkerState : uint32_t {
+    Starting = 0,
+    Running = 1,
+    Finished = 2,
+    Dead = 3,
+    Error = 4
 };
 
 struct ShmWorkerSlot {
@@ -65,6 +75,7 @@ struct ShmWorkerSlot {
     pid_t worker_pid;
     uint32_t valid;
     uint32_t worker_index;
+    uint32_t worker_state;
     ShmMetricsSnapshot snapshot;
 };
 
@@ -84,7 +95,10 @@ public:
     SharedMemorySegment& operator=(const SharedMemorySegment&) = delete;
 
     bool create(const std::string& name, uint32_t num_workers);
-    bool publish_snapshot(uint32_t idx, pid_t worker_pid, const ShmMetricsSnapshot& snap);
+    bool publish_snapshot(uint32_t idx,
+                          pid_t worker_pid,
+                          const ShmMetricsSnapshot& snap,
+                          WorkerState state = WorkerState::Running);
     bool read_snapshot(uint32_t idx, ShmWorkerSlot& out);
     void cleanup();
 
@@ -103,7 +117,9 @@ private:
 enum class StatusEvent : uint32_t {
     Started = 1,
     Finished = 2,
-    Error = 3
+    Error = 3,
+    Rotated = 4,
+    Heartbeat = 5
 };
 
 struct StatusMessage {

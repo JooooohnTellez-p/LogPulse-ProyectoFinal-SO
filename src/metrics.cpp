@@ -383,7 +383,8 @@ static void copy_cstr(char* dst, size_t dst_cap, const std::string& src) {
 
 void fill_shm_snapshot(const Metrics& m,
                        const IoStats& stats,
-                       ShmMetricsSnapshot& out) {
+                       ShmMetricsSnapshot& out,
+                       uint64_t rotation_count) {
     std::memset(&out, 0, sizeof(out));
 
     out.total_lines = m.total_lines;
@@ -404,6 +405,7 @@ void fill_shm_snapshot(const Metrics& m,
     out.vmrss_after_kb = stats.vmrss_after_kb;
     out.vmhwm_kb = stats.vmhwm_kb;
     out.file_bytes = stats.file_bytes;
+    out.rotation_count = rotation_count;
 
     const auto ips = compute_top_ips(m, kMaxTopItems);
     out.top_ip_count = static_cast<uint32_t>(std::min(ips.size(), kMaxTopItems));
@@ -469,6 +471,26 @@ void merge_shm_snapshot(const ShmMetricsSnapshot& snap,
     dst_stats.file_bytes += snap.file_bytes;
     dst_stats.vmrss_after_kb = snap.vmrss_after_kb;
     dst_stats.vmhwm_kb = std::max(dst_stats.vmhwm_kb, snap.vmhwm_kb);
+}
+
+void print_live_status_line(const Metrics& m,
+                            const IoStats& stats,
+                            uint64_t rotations,
+                            int alive_workers,
+                            int total_workers) {
+    const double rps = (stats.elapsed_sec > 0.0)
+        ? (static_cast<double>(m.valid_requests) / stats.elapsed_sec)
+        : 0.0;
+    std::cout << "[en vivo] Trabajadores: " << alive_workers << "/" << total_workers
+              << " | Lineas: " << m.total_lines
+              << " | Validas: " << m.valid_requests
+              << " (" << std::fixed << std::setprecision(1) << rps << " req/s)"
+              << " | 2xx/3xx/4xx/5xx: " << m.status_2xx << "/" << m.status_3xx
+              << "/" << m.status_4xx << "/" << m.status_5xx
+              << " | Mal: " << m.malformed_lines
+              << " | Rotaciones: " << rotations
+              << " | RSS: " << stats.vmrss_after_kb << " KB\n"
+              << std::flush;
 }
 
 }  // namespace logpulse

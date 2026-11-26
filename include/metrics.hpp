@@ -35,12 +35,19 @@ bool export_metrics_csv(const std::string& path,
 
 void fill_shm_snapshot(const Metrics& m,
                        const IoStats& stats,
-                       ShmMetricsSnapshot& out);
+                       ShmMetricsSnapshot& out,
+                       uint64_t rotation_count = 0);
 
 void merge_shm_snapshot(const ShmMetricsSnapshot& snap,
                         Metrics& dst_metrics,
                         IoStats& dst_stats,
                         bool is_first);
+
+void print_live_status_line(const Metrics& m,
+                            const IoStats& stats,
+                            uint64_t rotations,
+                            int alive_workers,
+                            int total_workers);
 
 }  // namespace logpulse
 

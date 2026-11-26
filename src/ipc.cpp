@@ -86,7 +86,8 @@ bool SharedMemorySegment::create(const std::string& name, uint32_t num_workers) 
 
 bool SharedMemorySegment::publish_snapshot(uint32_t idx,
                                            pid_t worker_pid,
-                                           const ShmMetricsSnapshot& snap) {
+                                           const ShmMetricsSnapshot& snap,
+                                           WorkerState state) {
     if (!region_ || idx >= region_->num_workers) {
         return false;
     }
@@ -96,6 +97,7 @@ bool SharedMemorySegment::publish_snapshot(uint32_t idx,
     }
     slot.worker_pid = worker_pid;
     slot.worker_index = idx;
+    slot.worker_state = static_cast<uint32_t>(state);
     slot.snapshot = snap;
     slot.valid = 1;
     if (::sem_post(&slot.sem) != 0) {
@@ -116,6 +118,7 @@ bool SharedMemorySegment::read_snapshot(uint32_t idx, ShmWorkerSlot& out) {
     out.worker_pid = slot.worker_pid;
     out.valid = slot.valid;
     out.worker_index = slot.worker_index;
+    out.worker_state = slot.worker_state;
     out.snapshot = slot.snapshot;
     if (::sem_post(&slot.sem) != 0) {
         std::perror("sem_post");
