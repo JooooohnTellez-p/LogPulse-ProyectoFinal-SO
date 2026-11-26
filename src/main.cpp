@@ -1,4 +1,5 @@
 #include "coordinator.hpp"
+#include "instance_lock.hpp"
 #include "metrics.hpp"
 #include "types.hpp"
 #include "worker.hpp"
@@ -16,7 +17,7 @@ namespace {
 using namespace logpulse;
 
 void print_usage(const char* prog) {
-    std::cout << "Uso: " << prog << " [-m lote|vivo] [-t N] [--io mmap|read|compare] [--multiproceso] [--duracion S] [--no-tui] [--csv ruta] archivo1 [archivo2 ...]\n"
+    std::cout << "Uso: " << prog << " [-m lote|vivo] [-t N] [--io mmap|read|compare] [--multiproceso] [--duracion S] [--no-tui] [--lock-file ruta] [--no-lock] [--csv ruta] archivo1 [archivo2 ...]\n"
               << "Opciones:\n"
               << "  -m <lote|vivo>           Modo de ejecucion (defecto: lote)\n"
               << "  -t <N>                   Numero de hilos parseadores por archivo, 1..16 (defecto: 4)\n"
@@ -24,6 +25,8 @@ void print_usage(const char* prog) {
               << "  --multiproceso           Forzar coordinador fork() + SHM + pipe en modo lote\n"
               << "  --duracion <S>           Segundos maximos en modo vivo, 0 = hasta Ctrl+C/q (defecto: 0)\n"
               << "  --no-tui                 Desactivar panel ncurses e imprimir salida en texto plano\n"
+              << "  --lock-file <ruta>       Archivo de bloqueo flock/PID (defecto: /tmp/logpulse.lock)\n"
+              << "  --no-lock                Desactivar bloqueo de instancia unica\n"
               << "  --csv <archivo.csv>      Exportar metricas actuales a CSV\n"
               << "  -h, --help               Mostrar esta ayuda\n";
 }
@@ -94,6 +97,14 @@ bool parse_cli(int argc, char* argv[], CliOptions& opts, bool& show_help) {
             opts.multiprocess = true;
         } else if (arg == "--no-tui") {
             opts.no_tui = true;
+        } else if (arg == "--no-lock") {
+            opts.no_lock = true;
+        } else if (arg == "--lock-file") {
+            if (i + 1 >= argc) {
+                std::cerr << "Error: --lock-file requiere una ruta de archivo.\n";
+                return false;
+            }
+            opts.lock_path = argv[++i];
         } else if (arg == "--duracion") {
             if (i + 1 >= argc) {
                 std::cerr << "Error: --duracion requiere segundos >= 0.\n";
@@ -185,6 +196,19 @@ int main(int argc, char* argv[]) {
     if (show_help) {
         print_usage(argv[0]);
         return 0;
+    }
+
+    InstanceLock instance_lock;
+    if (!opts.no_lock) {
+        pid_t existing_pid = 0;
+        if (!instance_lock.acquire(opts.lock_path, existing_pid)) {
+            std::cerr << "Error: ya existe otra instancia de LogPulse en ejecucion";
+            if (existing_pid > 0) {
+                std::cerr << " (PID=" << existing_pid << ")";
+            }
+            std::cerr << " usando '" << opts.lock_path << "'.\n";
+            return 3;
+        }
     }
 
     const bool tty_ok = (::isatty(STDIN_FILENO) == 1) && (::isatty(STDOUT_FILENO) == 1);

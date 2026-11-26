@@ -87,6 +87,8 @@ struct CliOptions {
     int duration_sec = 0;
     bool multiprocess = false;
     bool no_tui = false;
+    bool no_lock = false;
+    std::string lock_path = "/tmp/logpulse.lock";
     std::string csv_path;
     std::vector<std::string> input_files;
 };
