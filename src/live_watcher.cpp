@@ -149,6 +149,7 @@ bool LiveFileWatcher::try_open_new_inode(bool seek_end) {
     cur_dev_ = st.st_dev;
     cur_ino_ = st.st_ino;
     offset_ = static_cast<size_t>(pos);
+    max_seen_stat_size_ = static_cast<size_t>(st.st_size > 0 ? st.st_size : 0);
     carry_.clear();
     return true;
 }
@@ -215,34 +216,12 @@ void LiveFileWatcher::drain_fd(BoundedQueue& queue, size_t batch_lines) {
 void LiveFileWatcher::check_and_sync(BoundedQueue& queue,
                                      size_t batch_lines,
                                      const std::function<void(uint64_t)>& on_rotate) {
-    if (fd_ >= 0) {
-        // Check for in-place truncation on the currently open fd
-        struct stat fd_st {};
-        if (::fstat(fd_, &fd_st) == 0 && static_cast<size_t>(fd_st.st_size) < offset_) {
-            ::lseek(fd_, 0, SEEK_SET);
-            offset_ = 0;
-            carry_.clear();
-        }
-        drain_fd(queue, batch_lines);
-    }
-
     struct stat path_st {};
-    if (::stat(file_path_.c_str(), &path_st) != 0) {
-        return;
-    }
-    if (!S_ISREG(path_st.st_mode)) {
-        return;
-    }
+    const bool path_exists = (::stat(file_path_.c_str(), &path_st) == 0 && S_ISREG(path_st.st_mode));
 
-    if (fd_ < 0) {
-        if (try_open_new_inode(false)) {
-            drain_fd(queue, batch_lines);
-        }
-        return;
-    }
-
-    if (path_st.st_ino != cur_ino_ || path_st.st_dev != cur_dev_) {
-        // Drain any remaining bytes on the old rotated inode before switching
+    if (fd_ >= 0 && path_exists &&
+        (path_st.st_ino != cur_ino_ || path_st.st_dev != cur_dev_)) {
+        // Rotation detected: drain remaining bytes on the old inode before switching
         drain_fd(queue, batch_lines);
         flush_carry(queue);
 
@@ -253,6 +232,29 @@ void LiveFileWatcher::check_and_sync(BoundedQueue& queue,
             }
             drain_fd(queue, batch_lines);
         }
+        return;
+    }
+
+    if (fd_ >= 0) {
+        struct stat fd_st {};
+        if (::fstat(fd_, &fd_st) == 0 && fd_st.st_size >= 0) {
+            const size_t reported = static_cast<size_t>(fd_st.st_size);
+            if (reported > max_seen_stat_size_) {
+                max_seen_stat_size_ = reported;
+            } else if (reported < max_seen_stat_size_ && reported < offset_) {
+                // Only rewind when reported fstat size genuinely shrinks (in-place truncation)
+                ::lseek(fd_, 0, SEEK_SET);
+                offset_ = 0;
+                max_seen_stat_size_ = reported;
+                carry_.clear();
+            }
+        }
+        drain_fd(queue, batch_lines);
+        return;
+    }
+
+    if (path_exists && try_open_new_inode(false)) {
+        drain_fd(queue, batch_lines);
     }
 }
 
@@ -319,6 +321,7 @@ void LiveFileWatcher::close_all() {
     cur_dev_ = 0;
     cur_ino_ = 0;
     offset_ = 0;
+    max_seen_stat_size_ = 0;
     carry_.clear();
 }
 

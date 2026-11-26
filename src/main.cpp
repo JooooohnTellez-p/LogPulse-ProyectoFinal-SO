@@ -15,12 +15,13 @@ namespace {
 using namespace logpulse;
 
 void print_usage(const char* prog) {
-    std::cout << "Uso: " << prog << " [-m lote|vivo] [-t N] [--io mmap|read|compare] [--multiproceso] [--csv ruta] archivo1 [archivo2 ...]\n"
+    std::cout << "Uso: " << prog << " [-m lote|vivo] [-t N] [--io mmap|read|compare] [--multiproceso] [--duracion S] [--csv ruta] archivo1 [archivo2 ...]\n"
               << "Opciones:\n"
               << "  -m <lote|vivo>           Modo de ejecucion (defecto: lote)\n"
               << "  -t <N>                   Numero de hilos parseadores por archivo, 1..16 (defecto: 4)\n"
               << "  --io <mmap|read|compare> Estrategia de lectura en modo lote (defecto: mmap)\n"
-              << "  --multiproceso           Forzar coordinador fork() + SHM + pipe aun con 1 archivo\n"
+              << "  --multiproceso           Forzar coordinador fork() + SHM + pipe en modo lote\n"
+              << "  --duracion <S>           Segundos maximos en modo vivo, 0 = hasta Ctrl+C (defecto: 0)\n"
               << "  --csv <archivo.csv>      Exportar metricas actuales a CSV\n"
               << "  -h, --help               Mostrar esta ayuda\n";
 }
@@ -89,6 +90,15 @@ bool parse_cli(int argc, char* argv[], CliOptions& opts, bool& show_help) {
             }
         } else if (arg == "--multiproceso") {
             opts.multiprocess = true;
+        } else if (arg == "--duracion") {
+            if (i + 1 >= argc) {
+                std::cerr << "Error: --duracion requiere segundos >= 0.\n";
+                return false;
+            }
+            if (!parse_int_range(argv[++i], 0, 86400, opts.duration_sec)) {
+                std::cerr << "Error: --duracion debe estar entre 0 y 86400.\n";
+                return false;
+            }
         } else if (arg == "--csv") {
             if (i + 1 >= argc) {
                 std::cerr << "Error: --csv requiere una ruta de archivo.\n";
@@ -103,7 +113,7 @@ bool parse_cli(int argc, char* argv[], CliOptions& opts, bool& show_help) {
         }
     }
 
-    if (opts.run_mode == RunMode::Lote && opts.input_files.empty()) {
+    if (opts.input_files.empty()) {
         std::cerr << "Error: debe especificar al menos un archivo de log.\n";
         return false;
     }
@@ -165,15 +175,33 @@ int main(int argc, char* argv[]) {
         return 0;
     }
 
-    if (opts.run_mode == RunMode::Vivo) {
-        std::cout << "[logpulse] El modo 'vivo' (inotify, rotacion de logs, IPC multiproceso y panel ncurses) "
-                  << "corresponde a la Fase 2 del proyecto.\n"
-                  << "En este avance (~60%) esta operativo el modo 'lote' (-m lote) con mmap(), read() y CSV.\n";
-        return 2;
-    }
-
     bool is_child = false;
     int child_exit = 0;
+
+    if (opts.run_mode == RunMode::Vivo) {
+        Metrics live_metrics;
+        IoStats live_stats;
+        bool ok = run_live_coordinator(
+            opts.input_files,
+            opts.num_threads,
+            opts.duration_sec,
+            live_metrics,
+            live_stats,
+            is_child,
+            child_exit);
+        if (is_child) {
+            return child_exit;
+        }
+
+        print_metrics_report(live_metrics, live_stats, "Modo En Vivo (inotify + SHM)", opts.num_threads);
+        if (!opts.csv_path.empty()) {
+            if (!export_metrics_csv(opts.csv_path, live_metrics, live_stats)) {
+                return 1;
+            }
+            std::cout << "[logpulse] CSV exportado en: " << opts.csv_path << "\n";
+        }
+        return ok ? 0 : 1;
+    }
 
     if (opts.io_mode == IoMode::Compare) {
         Metrics mmap_metrics;

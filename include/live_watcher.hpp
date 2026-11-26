@@ -50,6 +50,7 @@ private:
     dev_t cur_dev_ = 0;
     ino_t cur_ino_ = 0;
     size_t offset_ = 0;
+    size_t max_seen_stat_size_ = 0;
     uint64_t rotations_ = 0;
     std::string carry_;
 };
