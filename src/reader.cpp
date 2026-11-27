@@ -7,6 +7,7 @@
 #include <fcntl.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
 #include <unistd.h>
 #include <utility>
 #include <vector>
@@ -209,25 +210,10 @@ bool produce_batches_mmap(const MmapFile& mapped,
     return true;
 }
 
-bool produce_batches_read(const std::string& path,
-                          BoundedQueue& queue,
-                          size_t batch_lines,
-                          int num_parsers,
-                          size_t& out_file_bytes) {
-    out_file_bytes = 0;
-
-    int fd = ::open(path.c_str(), O_RDONLY);
-    if (fd < 0) {
-        std::perror(("open(" + path + ")").c_str());
-        queue.push_poison_pills(num_parsers);
-        return false;
-    }
-
-    struct stat st {};
-    if (::fstat(fd, &st) == 0 && st.st_size > 0) {
-        out_file_bytes = static_cast<size_t>(st.st_size);
-    }
-
+static bool produce_batches_from_fd(int fd,
+                                    BoundedQueue& queue,
+                                    size_t batch_lines,
+                                    const std::string& label) {
     constexpr size_t kReadBufSize = 256U * 1024U;
     std::vector<char> buf(kReadBufSize);
     std::string carry;
@@ -239,7 +225,7 @@ bool produce_batches_read(const std::string& path,
             if (errno == EINTR) {
                 continue;
             }
-            std::perror(("read(" + path + ")").c_str());
+            std::perror(("read(" + label + ")").c_str());
             read_ok = false;
             break;
         }
@@ -249,7 +235,6 @@ bool produce_batches_read(const std::string& path,
 
         const size_t n = static_cast<size_t>(nread);
         const void* last_nl_ptr = nullptr;
-        // Find last '\n' from end to keep complete lines in this chunk
         for (size_t i = n; i > 0; --i) {
             if (buf[i - 1] == '\n') {
                 last_nl_ptr = &buf[i - 1];
@@ -287,9 +272,105 @@ bool produce_batches_read(const std::string& path,
         queue.push(std::move(tail_batch));
     }
 
+    return read_ok;
+}
+
+bool produce_batches_read(const std::string& path,
+                          BoundedQueue& queue,
+                          size_t batch_lines,
+                          int num_parsers,
+                          size_t& out_file_bytes) {
+    out_file_bytes = 0;
+
+    int fd = ::open(path.c_str(), O_RDONLY);
+    if (fd < 0) {
+        std::perror(("open(" + path + ")").c_str());
+        queue.push_poison_pills(num_parsers);
+        return false;
+    }
+
+    struct stat st {};
+    if (::fstat(fd, &st) == 0 && st.st_size > 0) {
+        out_file_bytes = static_cast<size_t>(st.st_size);
+    }
+
+    const bool read_ok = produce_batches_from_fd(fd, queue, batch_lines, path);
+
     ::close(fd);
     queue.push_poison_pills(num_parsers);
     return read_ok;
+}
+
+bool has_gz_extension(const std::string& path) {
+    return path.size() >= 3 && path.compare(path.size() - 3, 3, ".gz") == 0;
+}
+
+bool produce_batches_gzip(const std::string& path,
+                          BoundedQueue& queue,
+                          size_t batch_lines,
+                          int num_parsers,
+                          size_t& out_file_bytes) {
+    out_file_bytes = 0;
+
+    struct stat st {};
+    if (::stat(path.c_str(), &st) != 0) {
+        std::perror(("stat(" + path + ")").c_str());
+        queue.push_poison_pills(num_parsers);
+        return false;
+    }
+    if (!S_ISREG(st.st_mode)) {
+        std::fprintf(stderr, "Error: '%s' no es un archivo regular.\n", path.c_str());
+        queue.push_poison_pills(num_parsers);
+        return false;
+    }
+    if (st.st_size > 0) {
+        out_file_bytes = static_cast<size_t>(st.st_size);
+    }
+
+    int pfd[2] = {-1, -1};
+    if (::pipe(pfd) != 0) {
+        std::perror("pipe(zcat)");
+        queue.push_poison_pills(num_parsers);
+        return false;
+    }
+
+    std::fflush(nullptr);
+    pid_t zpid = ::fork();
+    if (zpid < 0) {
+        std::perror("fork(zcat)");
+        ::close(pfd[0]);
+        ::close(pfd[1]);
+        queue.push_poison_pills(num_parsers);
+        return false;
+    }
+
+    if (zpid == 0) {
+        ::close(pfd[0]);
+        if (::dup2(pfd[1], STDOUT_FILENO) < 0) {
+            ::_exit(127);
+        }
+        ::close(pfd[1]);
+        ::execlp("zcat", "zcat", path.c_str(), static_cast<char*>(nullptr));
+        ::_exit(127);
+    }
+
+    ::close(pfd[1]);
+    const bool read_ok = produce_batches_from_fd(pfd[0], queue, batch_lines, path);
+    ::close(pfd[0]);
+
+    int wstatus = 0;
+    pid_t r = -1;
+    do {
+        r = ::waitpid(zpid, &wstatus, 0);
+    } while (r < 0 && errno == EINTR);
+
+    const bool child_ok = (r == zpid) && WIFEXITED(wstatus) && (WEXITSTATUS(wstatus) == 0);
+    if (!child_ok) {
+        std::fprintf(stderr, "Error: zcat fallo al descomprimir '%s'.\n", path.c_str());
+    }
+
+    queue.push_poison_pills(num_parsers);
+    return read_ok && child_ok;
 }
 
 }  // namespace logpulse

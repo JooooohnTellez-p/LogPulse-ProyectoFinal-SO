@@ -55,6 +55,16 @@ bool produce_batches_read(const std::string& path,
                           int num_parsers,
                           size_t& out_file_bytes);
 
+// Returns true if path ends with ".gz".
+bool has_gz_extension(const std::string& path);
+
+// Reads a .gz log file by spawning zcat via fork() + dup2() + execlp() over a pipe.
+bool produce_batches_gzip(const std::string& path,
+                          BoundedQueue& queue,
+                          size_t batch_lines,
+                          int num_parsers,
+                          size_t& out_file_bytes);
+
 }  // namespace logpulse
 
 #endif  // LOGPULSE_READER_HPP

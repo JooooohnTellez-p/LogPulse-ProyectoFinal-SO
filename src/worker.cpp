@@ -39,8 +39,9 @@ bool run_batch_analysis(const std::string& path,
 
     MmapFile mapped;
     size_t read_file_bytes = 0;
+    const bool is_gz = has_gz_extension(path);
 
-    if (io_mode == IoMode::Mmap) {
+    if (!is_gz && io_mode == IoMode::Mmap) {
         if (!mapped.open_and_map(path)) {
             return false;
         }
@@ -55,7 +56,11 @@ bool run_batch_analysis(const std::string& path,
     std::atomic<bool> producer_ok{true};
 
     std::thread reader_thread([&]() {
-        if (io_mode == IoMode::Mmap) {
+        if (is_gz) {
+            if (!produce_batches_gzip(path, queue, kBatchLines, num_parsers, read_file_bytes)) {
+                producer_ok.store(false);
+            }
+        } else if (io_mode == IoMode::Mmap) {
             if (!produce_batches_mmap(mapped, queue, kBatchLines, num_parsers)) {
                 producer_ok.store(false);
             }
@@ -95,7 +100,7 @@ bool run_batch_analysis(const std::string& path,
         t.join();
     }
 
-    if (io_mode == IoMode::Mmap) {
+    if (!is_gz && io_mode == IoMode::Mmap) {
         mapped.close_unmap();
     } else {
         out_stats.file_bytes = read_file_bytes;
