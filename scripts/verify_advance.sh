@@ -4,7 +4,7 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT_DIR"
 
-echo "=== [1/11] Compilacion limpia sin advertencias ==="
+echo "=== [1/13] Compilacion limpia sin advertencias ==="
 make clean
 build_out="$(make 2>&1)"
 echo "$build_out"
@@ -13,7 +13,7 @@ if echo "$build_out" | grep -qi "warning:"; then
     exit 1
 fi
 
-echo "=== [2/11] Generacion de 1 000 000 de lineas (make gen) ==="
+echo "=== [2/13] Generacion de 1 000 000 de lineas (make gen) ==="
 make gen
 line_count="$(wc -l < data/access_1m.log)"
 echo "Lineas en data/access_1m.log: $line_count"
@@ -22,7 +22,7 @@ if [ "$line_count" -ne 1000000 ]; then
     exit 1
 fi
 
-echo "=== [3/11] Modo lote 1M lineas + comparativa mmap vs read + CSV ==="
+echo "=== [3/13] Modo lote 1M lineas + comparativa mmap vs read + CSV ==="
 mkdir -p output
 cmp_out="$(./logpulse -m lote -t 4 --no-lock --io compare --csv output/metrics_1m.csv data/access_1m.log)"
 echo "$cmp_out"
@@ -33,7 +33,7 @@ grep -q "^top_ip," output/metrics_1m.csv
 grep -q "^top_url," output/metrics_1m.csv
 grep -q "^top_slow_url," output/metrics_1m.csv
 
-echo "=== [4/11] Prueba de rotacion (loggen --rotar) y archivo vacio ==="
+echo "=== [4/13] Prueba de rotacion (loggen --rotar) y archivo vacio ==="
 ./loggen -o data/rot_test.log -n 1000 --rotar 400
 [ -f data/rot_test.log ]
 [ -f data/rot_test.log.1 ]
@@ -51,7 +51,7 @@ rm -f data/rot_test.log data/rot_test.log.1
 rm -f data/empty_test.log
 echo "Rotacion (inodos $inode_old -> $inode_cur) y archivo vacio verificados OK."
 
-echo "=== [5/11] ThreadSanitizer (-fsanitize=thread) ==="
+echo "=== [5/13] ThreadSanitizer (-fsanitize=thread) ==="
 make tsan
 ./loggen -o data/tsan_test.log -n 30000 >/dev/null
 set +e
@@ -71,7 +71,7 @@ fi
 rm -f data/tsan_test.log
 echo "ThreadSanitizer: 0 condiciones de carrera."
 
-echo "=== [6/11] Valgrind (--leak-check=full, lote + vivo sin fugas) ==="
+echo "=== [6/13] Valgrind (--leak-check=full, lote + vivo sin fugas) ==="
 make valgrind
 valgrind --leak-check=full --show-leak-kinds=all --errors-for-leak-kinds=all --error-exitcode=1 \
     ./loggen_dbg -o data/vg_test.log -n 10000 >/dev/null
@@ -84,7 +84,7 @@ valgrind --leak-check=full --show-leak-kinds=all --errors-for-leak-kinds=all --e
 rm -f data/vg_test.log output/vg_test.csv
 echo "Valgrind: 0 fugas y 0 errores en loggen, mmap+CSV, read y modo vivo."
 
-echo "=== [7/11] Verificacion de diagrama PDF de 1 pagina ==="
+echo "=== [7/13] Verificacion de diagrama PDF de 1 pagina ==="
 [ -f arquitectura_avance.pdf ]
 pdf_pages="$(pdfinfo arquitectura_avance.pdf | awk '/^Pages:/ {print $2}')"
 echo "Paginas en arquitectura_avance.pdf: $pdf_pages"
@@ -93,7 +93,7 @@ if [ "$pdf_pages" -ne 1 ]; then
     exit 1
 fi
 
-echo "=== [8/11] Coordinador multiproceso en lote (fork, waitpid, SHM, sem, pipe) ==="
+echo "=== [8/13] Coordinador multiproceso en lote (fork, waitpid, SHM, sem, pipe) ==="
 ./loggen -o data/mp_1.log -n 10000 --seed 101 >/dev/null
 ./loggen -o data/mp_2.log -n 10000 --seed 202 >/dev/null
 ./logpulse -m lote -t 2 --no-tui --no-lock --multiproceso --csv output/mp_test.csv data/mp_1.log data/mp_2.log >/dev/null
@@ -105,7 +105,7 @@ valgrind --leak-check=full --show-leak-kinds=all --errors-for-leak-kinds=all --e
 rm -f data/mp_1.log data/mp_2.log output/mp_test.csv
 echo "Multiproceso IPC (20000 lineas), /dev/shm limpio y Valgrind padre+hijos sin fugas OK."
 
-echo "=== [9/11] Modo en vivo: rotacion sin perdida de lineas y deteccion de kill -9 ==="
+echo "=== [9/13] Modo en vivo: rotacion sin perdida de lineas y deteccion de kill -9 ==="
 rm -f data/live_test.log data/live_test.log.1 output/live_test.csv
 ./logpulse -m vivo -t 2 --no-tui --no-lock --duracion 3 --csv output/live_test.csv data/live_test.log >/dev/null &
 lp_pid=$!
@@ -143,7 +143,7 @@ grep -q "ALERTA: Trabajador 0 (PID=$worker_pid) terminado por senal 9" output/ki
 rm -f data/kill_test.log output/kill_test.out
 echo "Modo vivo (1200/1200 lineas tras rotaciones, deteccion kill -9 -> rc=$kill_rc, /dev/shm limpio) OK."
 
-echo "=== [10/11] Extension flock: bloqueo de instancia unica ==="
+echo "=== [10/13] Extension flock: bloqueo de instancia unica ==="
 rm -f data/lock_test.log /tmp/logpulse_test.lock
 : > data/lock_test.log
 ./logpulse -m vivo -t 2 --no-tui --duracion 2 --lock-file /tmp/logpulse_test.lock data/lock_test.log >/dev/null &
@@ -167,7 +167,7 @@ wait "$lock_pid"
 rm -f data/lock_test.log
 echo "Bloqueo flock (segunda instancia rechazada rc=$dup_rc y archivo de bloqueo liberado) OK."
 
-echo "=== [11/11] Panel ncurses interactivo via PTY real (teclas p, e, q) ==="
+echo "=== [11/13] Panel ncurses interactivo via PTY real (teclas p, e, q) ==="
 rm -f data/tui_test.log output/tui_test.csv /tmp/logpulse_tui.lock
 python3 - <<'PY'
 import fcntl, os, pty, select, struct, subprocess, termios, time
@@ -244,4 +244,45 @@ grep -q "^summary,total_lines,200," output/tui_test.csv
 rm -f data/tui_test.log output/tui_test.csv
 echo "Panel ncurses PTY (teclas p, e, q, CSV 200 lineas y limpieza) OK."
 
-echo "=== VERIFICACION COMPLETA DEL AVANCE: EXITOSA ==="
+echo "=== [12/13] Extension .gz: lectura comprimida via zcat (fork + exec + dup2) ==="
+./loggen -o data/gz_test.log -n 15000 --seed 777 >/dev/null
+gzip -c data/gz_test.log > data/gz_test.log.gz
+./logpulse -m lote -t 4 --no-tui --no-lock --csv output/gz_plain.csv data/gz_test.log >/dev/null
+./logpulse -m lote -t 4 --no-tui --no-lock --csv output/gz_test.csv data/gz_test.log.gz >/dev/null
+grep -q "^summary,total_lines,15000," output/gz_test.csv
+[ "$(grep '^summary,valid_requests,' output/gz_plain.csv)" = "$(grep '^summary,valid_requests,' output/gz_test.csv)" ]
+[ "$(grep '^summary,total_bytes,' output/gz_plain.csv)" = "$(grep '^summary,total_bytes,' output/gz_test.csv)" ]
+valgrind --leak-check=full --show-leak-kinds=all --errors-for-leak-kinds=all --error-exitcode=1 \
+    ./logpulse_dbg -m lote -t 2 --no-tui --no-lock data/gz_test.log.gz >/dev/null
+rm -f data/gz_test.log data/gz_test.log.gz output/gz_plain.csv output/gz_test.csv
+echo "Extension .gz (15000 lineas exactas via zcat y Valgrind sin fugas) OK."
+
+echo "=== [13/13] Extension --relanzar: recuperacion tras kill -9 desde ultimo offset ==="
+rm -f data/relaunch_test.log output/relaunch_test.csv output/relaunch_test.out
+./logpulse -m vivo -t 2 --no-tui --no-lock --relanzar --duracion 4 --csv output/relaunch_test.csv data/relaunch_test.log > output/relaunch_test.out 2>&1 &
+relaunch_pid=$!
+sleep 0.3
+./loggen -o data/relaunch_test.log -n 300 -r 0 --seed 31 >/dev/null
+sleep 0.5
+w_pid=""
+for _ in $(seq 1 30); do
+    w_pid="$(pgrep -P "$relaunch_pid" | head -n 1 || true)"
+    [ -n "$w_pid" ] && break
+    sleep 0.05
+done
+if [ -z "$w_pid" ]; then
+    echo "ERROR: No se encontro trabajador para prueba --relanzar."
+    cat output/relaunch_test.out
+    exit 1
+fi
+kill -9 "$w_pid"
+sleep 0.5
+./loggen -o data/relaunch_test.log -n 300 -r 0 --append --seed 32 >/dev/null
+wait "$relaunch_pid"
+grep -q "relanzado" output/relaunch_test.out
+grep -q "^summary,total_lines,600," output/relaunch_test.csv
+[ -z "$(ls /dev/shm/logpulse_shm_* 2>/dev/null || true)" ]
+rm -f data/relaunch_test.log output/relaunch_test.csv output/relaunch_test.out
+echo "Extension --relanzar (600/600 lineas continuas tras kill -9 y /dev/shm limpio) OK."
+
+echo "=== VERIFICACION COMPLETA DEL PROYECTO: EXITOSA ==="
