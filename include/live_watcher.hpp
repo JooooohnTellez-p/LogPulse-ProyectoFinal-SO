@@ -22,19 +22,22 @@ public:
     LiveFileWatcher(const LiveFileWatcher&) = delete;
     LiveFileWatcher& operator=(const LiveFileWatcher&) = delete;
 
-    bool init(const std::string& file_path);
+    bool init(const std::string& file_path,
+              uint64_t resume_inode = 0,
+              uint64_t resume_offset = 0);
     void close_all();
 
     bool run_loop(BoundedQueue& queue,
                   size_t batch_lines,
                   int num_parsers,
                   int stop_fd,
-                  const std::function<void(uint64_t)>& on_rotate);
+                  const std::function<void(uint64_t)>& on_rotate,
+                  const std::function<void(uint64_t, uint64_t)>& on_progress = nullptr);
 
     uint64_t rotations() const noexcept { return rotations_; }
 
 private:
-    bool open_initial();
+    bool open_initial(uint64_t resume_inode, uint64_t resume_offset);
     bool try_open_new_inode(bool seek_end);
     void drain_fd(BoundedQueue& queue, size_t batch_lines);
     void flush_carry(BoundedQueue& queue);

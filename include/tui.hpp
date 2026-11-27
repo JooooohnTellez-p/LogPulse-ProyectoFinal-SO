@@ -25,6 +25,7 @@ struct WorkerDisplayInfo {
     std::string file;
     WorkerState state = WorkerState::Starting;
     int term_signal = 0;
+    uint32_t restarts = 0;
     uint64_t rotations = 0;
     uint64_t lines = 0;
 };
@@ -61,6 +62,7 @@ public:
 private:
     bool open_ = false;
     bool has_colors_ = false;
+    pid_t owner_pid_ = -1;
 };
 
 }  // namespace logpulse

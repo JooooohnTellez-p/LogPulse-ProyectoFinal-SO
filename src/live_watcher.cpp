@@ -73,7 +73,9 @@ LiveFileWatcher::~LiveFileWatcher() {
     close_all();
 }
 
-bool LiveFileWatcher::init(const std::string& file_path) {
+bool LiveFileWatcher::init(const std::string& file_path,
+                           uint64_t resume_inode,
+                           uint64_t resume_offset) {
     close_all();
 
     file_path_ = file_path;
@@ -101,14 +103,13 @@ bool LiveFileWatcher::init(const std::string& file_path) {
         return false;
     }
 
-    return open_initial();
+    return open_initial(resume_inode, resume_offset);
 }
 
-bool LiveFileWatcher::open_initial() {
+bool LiveFileWatcher::open_initial(uint64_t resume_inode, uint64_t resume_offset) {
     struct stat st {};
     if (::stat(file_path_.c_str(), &st) != 0) {
         if (errno == ENOENT) {
-            // File may not exist yet; watcher will open it at offset 0 upon creation.
             fd_ = -1;
             return true;
         }
@@ -118,6 +119,19 @@ bool LiveFileWatcher::open_initial() {
     if (!S_ISREG(st.st_mode)) {
         std::fprintf(stderr, "Error: '%s' no es un archivo regular.\n", file_path_.c_str());
         return false;
+    }
+    if (resume_inode != 0) {
+        if (!try_open_new_inode(false)) {
+            return false;
+        }
+        if (static_cast<uint64_t>(cur_ino_) == resume_inode) {
+            const uint64_t clamped = std::min<uint64_t>(resume_offset, max_seen_stat_size_);
+            off_t seeked = ::lseek(fd_, static_cast<off_t>(clamped), SEEK_SET);
+            if (seeked >= 0) {
+                offset_ = static_cast<size_t>(seeked);
+            }
+        }
+        return true;
     }
     return try_open_new_inode(true);
 }
@@ -262,14 +276,31 @@ bool LiveFileWatcher::run_loop(BoundedQueue& queue,
                                size_t batch_lines,
                                int num_parsers,
                                int stop_fd,
-                               const std::function<void(uint64_t)>& on_rotate) {
+                               const std::function<void(uint64_t)>& on_rotate,
+                               const std::function<void(uint64_t, uint64_t)>& on_progress) {
     if (inotify_fd_ < 0) {
         queue.push_poison_pills(num_parsers);
         return false;
     }
 
+    uint64_t last_rep_ino = 0;
+    uint64_t last_rep_off = 0;
+    auto emit_progress = [&]() {
+        if (!on_progress || fd_ < 0) {
+            return;
+        }
+        const uint64_t ino_u64 = static_cast<uint64_t>(cur_ino_);
+        const uint64_t off_u64 = static_cast<uint64_t>(offset_);
+        if (ino_u64 != last_rep_ino || off_u64 != last_rep_off) {
+            last_rep_ino = ino_u64;
+            last_rep_off = off_u64;
+            on_progress(ino_u64, off_u64);
+        }
+    };
+
     // Check once right at start in case file appeared between init() and run_loop()
     check_and_sync(queue, batch_lines, on_rotate);
+    emit_progress();
 
     while (true) {
         struct pollfd pfds[2]{};
@@ -293,10 +324,12 @@ bool LiveFileWatcher::run_loop(BoundedQueue& queue,
         }
 
         check_and_sync(queue, batch_lines, on_rotate);
+        emit_progress();
 
         if (nfds == 2 && (pfds[1].revents & (POLLIN | POLLHUP | POLLERR))) {
             // Final sync before orderly shutdown
             check_and_sync(queue, batch_lines, on_rotate);
+            emit_progress();
             break;
         }
     }

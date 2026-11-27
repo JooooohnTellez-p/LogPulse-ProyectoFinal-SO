@@ -87,7 +87,9 @@ bool SharedMemorySegment::create(const std::string& name, uint32_t num_workers) 
 bool SharedMemorySegment::publish_snapshot(uint32_t idx,
                                            pid_t worker_pid,
                                            const ShmMetricsSnapshot& snap,
-                                           WorkerState state) {
+                                           WorkerState state,
+                                           uint64_t last_inode,
+                                           uint64_t last_offset) {
     if (!region_ || idx >= region_->num_workers) {
         return false;
     }
@@ -98,8 +100,32 @@ bool SharedMemorySegment::publish_snapshot(uint32_t idx,
     slot.worker_pid = worker_pid;
     slot.worker_index = idx;
     slot.worker_state = static_cast<uint32_t>(state);
+    slot.last_inode = last_inode;
+    slot.last_offset = last_offset;
     slot.snapshot = snap;
     slot.valid = 1;
+    if (::sem_post(&slot.sem) != 0) {
+        std::perror("sem_post");
+        return false;
+    }
+    return true;
+}
+
+bool SharedMemorySegment::reset_slot(uint32_t idx, WorkerState state) {
+    if (!region_ || idx >= region_->num_workers) {
+        return false;
+    }
+    ShmWorkerSlot& slot = region_->slots[idx];
+    if (!sem_wait_retry(&slot.sem)) {
+        return false;
+    }
+    slot.worker_pid = 0;
+    slot.valid = 0;
+    slot.worker_index = idx;
+    slot.worker_state = static_cast<uint32_t>(state);
+    slot.last_inode = 0;
+    slot.last_offset = 0;
+    std::memset(&slot.snapshot, 0, sizeof(slot.snapshot));
     if (::sem_post(&slot.sem) != 0) {
         std::perror("sem_post");
         return false;
@@ -119,6 +145,8 @@ bool SharedMemorySegment::read_snapshot(uint32_t idx, ShmWorkerSlot& out) {
     out.valid = slot.valid;
     out.worker_index = slot.worker_index;
     out.worker_state = slot.worker_state;
+    out.last_inode = slot.last_inode;
+    out.last_offset = slot.last_offset;
     out.snapshot = slot.snapshot;
     if (::sem_post(&slot.sem) != 0) {
         std::perror("sem_post");

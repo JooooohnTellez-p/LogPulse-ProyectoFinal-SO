@@ -86,6 +86,7 @@ struct CliOptions {
     int num_threads = 4;
     int duration_sec = 0;
     bool multiprocess = false;
+    bool auto_restart = false;
     bool no_tui = false;
     bool no_lock = false;
     std::string lock_path = "/tmp/logpulse.lock";

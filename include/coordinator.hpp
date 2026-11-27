@@ -23,11 +23,12 @@ bool run_multiprocess_batch(const std::vector<std::string>& files,
 
 // Forks one live-mode worker process per input file (inotify + rotation + SHM publisher),
 // monitors SIGINT/SIGTERM/SIGCHLD, stdin (ncurses keys q/p/e), and worker status via poll(),
-// detects dead workers (e.g. kill -9), and performs clean shutdown on signal, 'q', or duration_sec.
+// detects dead workers (e.g. kill -9) and optionally relaunches them from their last offset.
 bool run_live_coordinator(const std::vector<std::string>& files,
                           int num_parsers,
                           int duration_sec,
                           bool use_tui,
+                          bool auto_restart,
                           const std::string& csv_export_path,
                           Metrics& out_metrics,
                           IoStats& out_stats,

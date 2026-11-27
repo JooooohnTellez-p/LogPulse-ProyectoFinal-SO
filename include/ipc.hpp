@@ -76,6 +76,8 @@ struct ShmWorkerSlot {
     uint32_t valid;
     uint32_t worker_index;
     uint32_t worker_state;
+    uint64_t last_inode;
+    uint64_t last_offset;
     ShmMetricsSnapshot snapshot;
 };
 
@@ -98,7 +100,10 @@ public:
     bool publish_snapshot(uint32_t idx,
                           pid_t worker_pid,
                           const ShmMetricsSnapshot& snap,
-                          WorkerState state = WorkerState::Running);
+                          WorkerState state = WorkerState::Running,
+                          uint64_t last_inode = 0,
+                          uint64_t last_offset = 0);
+    bool reset_slot(uint32_t idx, WorkerState state = WorkerState::Starting);
     bool read_snapshot(uint32_t idx, ShmWorkerSlot& out);
     void cleanup();
 

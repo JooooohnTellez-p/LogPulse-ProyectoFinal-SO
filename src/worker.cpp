@@ -133,7 +133,9 @@ bool run_live_worker(const std::string& path,
                      uint32_t worker_index,
                      SharedMemorySegment& shm,
                      int status_pipe_fd,
-                     int stop_fd) {
+                     int stop_fd,
+                     uint64_t resume_inode,
+                     uint64_t resume_offset) {
     if (num_parsers < 1 || num_parsers > 16) {
         return false;
     }
@@ -148,7 +150,7 @@ bool run_live_worker(const std::string& path,
     const pid_t my_pid = ::getpid();
 
     LiveFileWatcher watcher;
-    if (!watcher.init(path)) {
+    if (!watcher.init(path, resume_inode, resume_offset)) {
         return false;
     }
 
@@ -160,11 +162,17 @@ bool run_live_worker(const std::string& path,
     std::condition_variable pub_cv;
     Metrics shared_metrics;
     uint64_t rotation_count = 0;
+    uint64_t last_inode = resume_inode;
+    uint64_t last_offset = resume_offset;
     bool parsers_done = false;
     bool dirty = false;
     std::atomic<bool> reader_ok{true};
 
-    auto publish_snapshot_state = [&](const Metrics& m, uint64_t rots, WorkerState state) {
+    auto publish_snapshot_state = [&](const Metrics& m,
+                                      uint64_t rots,
+                                      uint64_t ino,
+                                      uint64_t off,
+                                      WorkerState state) {
         const auto t_now = std::chrono::steady_clock::now();
         struct rusage ru_now {};
         capture_rusage(ru_now);
@@ -183,11 +191,11 @@ bool run_live_worker(const std::string& path,
 
         ShmMetricsSnapshot shm_snap{};
         fill_shm_snapshot(m, st, shm_snap, rots);
-        shm.publish_snapshot(worker_index, my_pid, shm_snap, state);
+        shm.publish_snapshot(worker_index, my_pid, shm_snap, state, ino, off);
     };
 
     // Publish initial empty RUNNING slot immediately so coordinator sees worker alive
-    publish_snapshot_state(shared_metrics, 0, WorkerState::Running);
+    publish_snapshot_state(shared_metrics, 0, last_inode, last_offset, WorkerState::Running);
 
     std::thread reader_thread([&]() {
         bool ok = watcher.run_loop(
@@ -212,6 +220,15 @@ bool run_live_worker(const std::string& path,
                             static_cast<int32_t>(rot)
                         });
                 }
+            },
+            [&](uint64_t ino, uint64_t off) {
+                {
+                    std::lock_guard<std::mutex> lk(agg_mtx);
+                    last_inode = ino;
+                    last_offset = off;
+                    dirty = true;
+                }
+                pub_cv.notify_one();
             });
         if (!ok) {
             reader_ok.store(false);
@@ -255,6 +272,8 @@ bool run_live_worker(const std::string& path,
         while (true) {
             Metrics copy_metrics;
             uint64_t copy_rots = 0;
+            uint64_t copy_ino = 0;
+            uint64_t copy_off = 0;
             bool done = false;
             bool should_publish = false;
 
@@ -268,13 +287,16 @@ bool run_live_worker(const std::string& path,
                 if (dirty) {
                     copy_metrics = shared_metrics;
                     copy_rots = rotation_count;
+                    copy_ino = last_inode;
+                    copy_off = last_offset;
                     dirty = false;
                     should_publish = true;
                 }
             }
 
             if (should_publish) {
-                publish_snapshot_state(copy_metrics, copy_rots, WorkerState::Running);
+                publish_snapshot_state(
+                    copy_metrics, copy_rots, copy_ino, copy_off, WorkerState::Running);
             }
             if (done) {
                 break;
@@ -298,6 +320,8 @@ bool run_live_worker(const std::string& path,
     publish_snapshot_state(
         shared_metrics,
         rotation_count,
+        last_inode,
+        last_offset,
         reader_ok.load() ? WorkerState::Finished : WorkerState::Error);
 
     return reader_ok.load();

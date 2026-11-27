@@ -6,6 +6,7 @@
 #include <iomanip>
 #include <ncurses.h>
 #include <sstream>
+#include <unistd.h>
 
 namespace logpulse {
 
@@ -86,13 +87,17 @@ bool NcursesPanel::open() {
     }
 
     open_ = true;
+    owner_pid_ = ::getpid();
     return true;
 }
 
 void NcursesPanel::close() {
     if (open_) {
-        endwin();
+        if (owner_pid_ > 0 && ::getpid() == owner_pid_) {
+            endwin();
+        }
         open_ = false;
+        owner_pid_ = -1;
     }
 }
 
@@ -211,9 +216,10 @@ void NcursesPanel::render(const PanelState& state) {
             const auto& w = state.workers[i];
             std::ostringstream wline;
             wline << "  [" << w.index << "] PID=" << std::setw(6) << w.pid
-                  << " | " << std::left << std::setw(26) << shorten_path(w.file, 26)
+                  << " | " << std::left << std::setw(24) << shorten_path(w.file, 24)
                   << " | " << std::setw(14) << worker_state_label(w)
-                  << " | Rots=" << std::right << std::setw(3) << w.rotations
+                  << " | Rots=" << std::right << std::setw(2) << w.rotations
+                  << " | Rel=" << std::setw(2) << w.restarts
                   << " | Lineas=" << w.lines;
             int wpair = 0;
             if (w.state == WorkerState::Dead || w.state == WorkerState::Error) {

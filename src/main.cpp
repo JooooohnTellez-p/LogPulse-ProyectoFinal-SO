@@ -17,12 +17,13 @@ namespace {
 using namespace logpulse;
 
 void print_usage(const char* prog) {
-    std::cout << "Uso: " << prog << " [-m lote|vivo] [-t N] [--io mmap|read|compare] [--multiproceso] [--duracion S] [--no-tui] [--lock-file ruta] [--no-lock] [--csv ruta] archivo1 [archivo2 ...]\n"
+    std::cout << "Uso: " << prog << " [-m lote|vivo] [-t N] [--io mmap|read|compare] [--multiproceso] [--relanzar] [--duracion S] [--no-tui] [--lock-file ruta] [--no-lock] [--csv ruta] archivo1 [archivo2 ...]\n"
               << "Opciones:\n"
               << "  -m <lote|vivo>           Modo de ejecucion (defecto: lote)\n"
               << "  -t <N>                   Numero de hilos parseadores por archivo, 1..16 (defecto: 4)\n"
               << "  --io <mmap|read|compare> Estrategia de lectura en modo lote (defecto: mmap)\n"
               << "  --multiproceso           Forzar coordinador fork() + SHM + pipe en modo lote\n"
+              << "  --relanzar               Relanzar trabajador caido en modo vivo desde su ultimo offset\n"
               << "  --duracion <S>           Segundos maximos en modo vivo, 0 = hasta Ctrl+C/q (defecto: 0)\n"
               << "  --no-tui                 Desactivar panel ncurses e imprimir salida en texto plano\n"
               << "  --lock-file <ruta>       Archivo de bloqueo flock/PID (defecto: /tmp/logpulse.lock)\n"
@@ -95,6 +96,8 @@ bool parse_cli(int argc, char* argv[], CliOptions& opts, bool& show_help) {
             }
         } else if (arg == "--multiproceso") {
             opts.multiprocess = true;
+        } else if (arg == "--relanzar") {
+            opts.auto_restart = true;
         } else if (arg == "--no-tui") {
             opts.no_tui = true;
         } else if (arg == "--no-lock") {
@@ -225,6 +228,7 @@ int main(int argc, char* argv[]) {
             opts.num_threads,
             opts.duration_sec,
             use_tui,
+            opts.auto_restart,
             opts.csv_path,
             live_metrics,
             live_stats,

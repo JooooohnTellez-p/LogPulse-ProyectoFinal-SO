@@ -504,6 +504,7 @@ bool run_live_coordinator(const std::vector<std::string>& files,
                           int num_parsers,
                           int duration_sec,
                           bool use_tui,
+                          bool auto_restart,
                           const std::string& csv_export_path,
                           Metrics& out_metrics,
                           IoStats& out_stats,
@@ -556,37 +557,40 @@ bool run_live_coordinator(const std::vector<std::string>& files,
         return false;
     }
 
-    std::fflush(nullptr);
-
-    std::vector<pid_t> child_pids;
-    child_pids.reserve(files.size());
+    std::vector<pid_t> child_pids(files.size(), -1);
     bool fork_failed = false;
 
-    for (size_t i = 0; i < files.size(); ++i) {
+    auto fork_live_worker = [&](size_t idx, uint64_t resume_ino, uint64_t resume_off, pid_t& out_pid) -> bool {
+        std::fflush(nullptr);
         pid_t pid = ::fork();
         if (pid < 0) {
             std::perror("fork");
-            fork_failed = true;
-            break;
+            return false;
         }
-
         if (pid == 0) {
             sigs.reset_for_child();
             ::close(status_pipe[0]);
             ::close(stop_pipe[1]);
 
             const pid_t my_pid = ::getpid();
-            const auto idx = static_cast<uint32_t>(i);
-            write_status_msg(status_pipe[1], StatusMessage{my_pid, idx, StatusEvent::Started, 0});
+            const auto widx = static_cast<uint32_t>(idx);
+            write_status_msg(status_pipe[1], StatusMessage{my_pid, widx, StatusEvent::Started, 0});
 
             const bool ok = run_live_worker(
-                files[i], num_parsers, idx, shm, status_pipe[1], stop_pipe[0]);
+                files[idx],
+                num_parsers,
+                widx,
+                shm,
+                status_pipe[1],
+                stop_pipe[0],
+                resume_ino,
+                resume_off);
 
             write_status_msg(
                 status_pipe[1],
                 StatusMessage{
                     my_pid,
-                    idx,
+                    widx,
                     ok ? StatusEvent::Finished : StatusEvent::Error,
                     ok ? 0 : 1
                 });
@@ -596,50 +600,181 @@ bool run_live_coordinator(const std::vector<std::string>& files,
             shm.cleanup();
             out_is_child = true;
             out_child_exit = ok ? 0 : 1;
-            return ok;
+            return true;
         }
+        out_pid = pid;
+        return true;
+    };
 
-        child_pids.push_back(pid);
+    for (size_t i = 0; i < files.size(); ++i) {
+        pid_t pid = -1;
+        if (!fork_live_worker(i, 0, 0, pid)) {
+            fork_failed = true;
+            break;
+        }
+        if (out_is_child) {
+            return (out_child_exit == 0);
+        }
+        child_pids[i] = pid;
     }
 
-    ::close(status_pipe[1]);
-    ::close(stop_pipe[0]);
-
     int status_read_fd = status_pipe[0];
+    int status_write_fd = -1;
+    int stop_read_fd = -1;
     int stop_write_fd = stop_pipe[1];
+    if (auto_restart) {
+        status_write_fd = status_pipe[1];
+        stop_read_fd = stop_pipe[0];
+    } else {
+        ::close(status_pipe[1]);
+        ::close(stop_pipe[0]);
+    }
     set_nonblocking(status_read_fd);
 
     NcursesPanel panel;
     const bool tui_opened = use_tui ? panel.open() : false;
 
-    const size_t nworkers = child_pids.size();
-    std::vector<bool> alive(nworkers, true);
-    std::vector<bool> reaped(nworkers, false);
+    const size_t nworkers = files.size();
+    std::vector<bool> alive(nworkers, false);
+    std::vector<bool> reaped(nworkers, true);
+    int alive_count = 0;
+    for (size_t i = 0; i < nworkers; ++i) {
+        if (child_pids[i] > 0) {
+            alive[i] = true;
+            reaped[i] = false;
+            ++alive_count;
+        }
+    }
+
+    std::vector<Metrics> saved_metrics(nworkers);
+    std::vector<IoStats> saved_stats(nworkers);
+    std::vector<uint64_t> saved_rotations(nworkers, 0);
+    std::vector<uint32_t> restarts(nworkers, 0);
+
     bool any_worker_crashed = fork_failed;
     bool stop_requested = fork_failed;
-    int alive_count = static_cast<int>(nworkers);
 
     PanelState panel_state;
-    panel_state.mode_label = "Modo En Vivo (inotify + SHM)";
+    panel_state.mode_label = auto_restart
+        ? "Modo En Vivo (inotify + SHM + relanzar)"
+        : "Modo En Vivo (inotify + SHM)";
     panel_state.threads = num_parsers;
     panel_state.workers.resize(nworkers);
     for (size_t i = 0; i < nworkers; ++i) {
         panel_state.workers[i].index = static_cast<uint32_t>(i);
         panel_state.workers[i].pid = child_pids[i];
         panel_state.workers[i].file = files[i];
-        panel_state.workers[i].state = WorkerState::Running;
+        panel_state.workers[i].state = (child_pids[i] > 0) ? WorkerState::Running : WorkerState::Error;
     }
 
     char rx_buf[sizeof(StatusMessage)]{};
     size_t rx_len = 0;
     auto last_report = std::chrono::steady_clock::now();
 
+    auto merge_live_with_saved = [&](Metrics& dst_m,
+                                     IoStats& dst_st,
+                                     uint64_t& total_rots,
+                                     bool& had_valid,
+                                     std::vector<WorkerDisplayInfo>* w_infos) {
+        dst_m = Metrics{};
+        dst_st = IoStats{};
+        total_rots = 0;
+        had_valid = false;
+        bool first_stat = true;
+
+        for (size_t i = 0; i < nworkers; ++i) {
+            if (restarts[i] > 0 || saved_metrics[i].total_lines > 0) {
+                merge_metrics(dst_m, saved_metrics[i]);
+                if (first_stat) {
+                    dst_st.vmrss_before_kb = saved_stats[i].vmrss_before_kb;
+                    first_stat = false;
+                }
+                dst_st.minor_faults += saved_stats[i].minor_faults;
+                dst_st.major_faults += saved_stats[i].major_faults;
+                dst_st.vmrss_after_kb = saved_stats[i].vmrss_after_kb;
+                dst_st.vmhwm_kb = std::max(dst_st.vmhwm_kb, saved_stats[i].vmhwm_kb);
+                total_rots += saved_rotations[i];
+                had_valid = true;
+            }
+
+            ShmWorkerSlot slot{};
+            uint64_t active_lines = 0;
+            uint64_t active_rots = 0;
+            if (shm.read_snapshot(static_cast<uint32_t>(i), slot) && slot.valid == 1) {
+                merge_shm_snapshot(slot.snapshot, dst_m, dst_st, first_stat);
+                first_stat = false;
+                active_lines = slot.snapshot.total_lines;
+                active_rots = slot.snapshot.rotation_count;
+                total_rots += active_rots;
+                had_valid = true;
+
+                if (w_infos && i < w_infos->size() && (*w_infos)[i].state != WorkerState::Dead) {
+                    (*w_infos)[i].state = static_cast<WorkerState>(slot.worker_state);
+                }
+            }
+
+            if (w_infos && i < w_infos->size()) {
+                (*w_infos)[i].lines = saved_metrics[i].total_lines + active_lines;
+                (*w_infos)[i].rotations = saved_rotations[i] + active_rots;
+                (*w_infos)[i].restarts = restarts[i];
+            }
+        }
+    };
+
     if (tui_opened) {
         panel.render(panel_state);
     }
 
+    constexpr uint32_t kMaxRestartsPerWorker = 5;
+
     auto report_child_exit = [&](size_t idx, pid_t pid, int wstatus) {
         if (WIFSIGNALED(wstatus)) {
+            if (auto_restart && !stop_requested && restarts[idx] < kMaxRestartsPerWorker) {
+                ShmWorkerSlot slot{};
+                uint64_t resume_ino = 0;
+                uint64_t resume_off = 0;
+                if (shm.read_snapshot(static_cast<uint32_t>(idx), slot) && slot.valid == 1) {
+                    resume_ino = slot.last_inode;
+                    resume_off = slot.last_offset;
+                    merge_shm_snapshot(
+                        slot.snapshot,
+                        saved_metrics[idx],
+                        saved_stats[idx],
+                        saved_metrics[idx].total_lines == 0 && restarts[idx] == 0);
+                    saved_rotations[idx] += slot.snapshot.rotation_count;
+                }
+                shm.reset_slot(static_cast<uint32_t>(idx), WorkerState::Starting);
+
+                pid_t new_pid = -1;
+                if (fork_live_worker(idx, resume_ino, resume_off, new_pid)) {
+                    if (out_is_child) {
+                        return;
+                    }
+                    child_pids[idx] = new_pid;
+                    alive[idx] = true;
+                    reaped[idx] = false;
+                    ++alive_count;
+                    ++restarts[idx];
+                    panel_state.workers[idx].pid = new_pid;
+                    panel_state.workers[idx].state = WorkerState::Running;
+                    panel_state.workers[idx].term_signal = 0;
+                    panel_state.workers[idx].restarts = restarts[idx];
+                    panel_state.status_banner =
+                        "Trabajador " + std::to_string(idx) +
+                        " relanzado (PID=" + std::to_string(new_pid) +
+                        ", offset=" + std::to_string(resume_off) + ")";
+                    if (!tui_opened) {
+                        std::cout << "[coordinador] Trabajador " << idx
+                                  << " (PID caido=" << pid << ", senal=" << WTERMSIG(wstatus)
+                                  << ") relanzado (PID=" << new_pid
+                                  << ", offset=" << resume_off
+                                  << ", relanzamientos=" << restarts[idx] << ").\n"
+                                  << std::flush;
+                    }
+                    return;
+                }
+            }
+
             panel_state.workers[idx].state = WorkerState::Dead;
             panel_state.workers[idx].term_signal = WTERMSIG(wstatus);
             panel_state.status_banner =
@@ -681,6 +816,9 @@ bool run_live_coordinator(const std::vector<std::string>& files,
                     }
                     reaped[i] = true;
                     report_child_exit(i, wp, wstatus);
+                    if (out_is_child) {
+                        return;
+                    }
                     force_render = true;
                     break;
                 }
@@ -704,10 +842,10 @@ bool run_live_coordinator(const std::vector<std::string>& files,
             }
             if (msg.event == StatusEvent::Rotated && msg.worker_index < nworkers) {
                 panel_state.workers[msg.worker_index].rotations =
-                    static_cast<uint64_t>(msg.exit_code);
+                    saved_rotations[msg.worker_index] + static_cast<uint64_t>(msg.exit_code);
                 panel_state.status_banner =
                     "Rotacion en '" + files[msg.worker_index] +
-                    "' (total=" + std::to_string(msg.exit_code) + ")";
+                    "' (total=" + std::to_string(panel_state.workers[msg.worker_index].rotations) + ")";
                 if (!tui_opened) {
                     std::cout << "[coordinador] Rotacion detectada en '"
                               << files[msg.worker_index] << "' (PID=" << msg.pid
@@ -777,6 +915,9 @@ bool run_live_coordinator(const std::vector<std::string>& files,
         sigs.drain_signals(stop_requested, chld);
         if (chld) {
             reap_nonblocking(force_render);
+            if (out_is_child) {
+                return (out_child_exit == 0);
+            }
         }
 
         if (pipe_idx >= 0 && (pfds[pipe_idx].revents & (POLLIN | POLLHUP | POLLERR))) {
@@ -784,8 +925,44 @@ bool run_live_coordinator(const std::vector<std::string>& files,
         }
 
         if (tui_opened) {
-            handle_tui_keys(
-                panel, shm, nworkers, csv_export_path, panel_state, stop_requested, force_render);
+            PanelAction act = PanelAction::None;
+            while ((act = panel.poll_key()) != PanelAction::None) {
+                if (act == PanelAction::Quit) {
+                    stop_requested = true;
+                    break;
+                } else if (act == PanelAction::TogglePause) {
+                    panel_state.paused = !panel_state.paused;
+                    panel_state.status_banner = panel_state.paused
+                        ? "Vista pausada (pulsa p para reanudar)"
+                        : "Vista reanudada";
+                    force_render = true;
+                } else if (act == PanelAction::ExportCsv) {
+                    if (!panel_state.paused) {
+                        Metrics snap_m;
+                        IoStats snap_st;
+                        uint64_t rots = 0;
+                        bool hv = false;
+                        merge_live_with_saved(
+                            snap_m, snap_st, rots, hv, &panel_state.workers);
+                        if (hv) {
+                            snap_st.elapsed_sec = panel_state.elapsed_sec;
+                            panel_state.metrics = std::move(snap_m);
+                            panel_state.stats = snap_st;
+                            panel_state.total_rotations = rots;
+                        }
+                    }
+                    const std::string target =
+                        csv_export_path.empty() ? std::string("output/logpulse_export.csv") : csv_export_path;
+                    if (export_metrics_csv(target, panel_state.metrics, panel_state.stats)) {
+                        panel_state.status_banner = "CSV exportado en " + target;
+                    } else {
+                        panel_state.status_banner = "Error exportando CSV en " + target;
+                    }
+                    force_render = true;
+                } else if (act == PanelAction::Resize) {
+                    force_render = true;
+                }
+            }
         }
 
         const auto after = std::chrono::steady_clock::now();
@@ -798,8 +975,8 @@ bool run_live_coordinator(const std::vector<std::string>& files,
                 IoStats snap_st;
                 uint64_t total_rots = 0;
                 bool had_valid = false;
-                merge_all_valid_slots(
-                    shm, nworkers, snap_m, snap_st, total_rots, had_valid, &panel_state.workers);
+                merge_live_with_saved(
+                    snap_m, snap_st, total_rots, had_valid, &panel_state.workers);
                 panel_state.elapsed_sec = cur_elapsed;
                 if (had_valid) {
                     snap_st.elapsed_sec = cur_elapsed;
@@ -825,9 +1002,14 @@ bool run_live_coordinator(const std::vector<std::string>& files,
         }
     }
 
+    stop_requested = true;
     panel.close();
 
     // Signal all live workers to drain and shut down cleanly
+    if (stop_read_fd >= 0) {
+        ::close(stop_read_fd);
+        stop_read_fd = -1;
+    }
     if (stop_write_fd >= 0) {
         ::close(stop_write_fd);
         stop_write_fd = -1;
@@ -848,6 +1030,10 @@ bool run_live_coordinator(const std::vector<std::string>& files,
         }
     }
 
+    if (status_write_fd >= 0) {
+        ::close(status_write_fd);
+        status_write_fd = -1;
+    }
     bool ignored_force = false;
     drain_status_pipe(ignored_force);
     if (status_read_fd >= 0) {
@@ -857,7 +1043,7 @@ bool run_live_coordinator(const std::vector<std::string>& files,
 
     uint64_t final_rots = 0;
     bool had_valid = false;
-    merge_all_valid_slots(shm, nworkers, out_metrics, out_stats, final_rots, had_valid, nullptr);
+    merge_live_with_saved(out_metrics, out_stats, final_rots, had_valid, nullptr);
 
     const auto t_end = std::chrono::steady_clock::now();
     out_stats.elapsed_sec = std::chrono::duration<double>(t_end - t_start).count();

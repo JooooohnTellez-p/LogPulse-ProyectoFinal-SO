@@ -25,7 +25,9 @@ bool run_live_worker(const std::string& path,
                      uint32_t worker_index,
                      SharedMemorySegment& shm,
                      int status_pipe_fd,
-                     int stop_fd);
+                     int stop_fd,
+                     uint64_t resume_inode = 0,
+                     uint64_t resume_offset = 0);
 
 }  // namespace logpulse
 
