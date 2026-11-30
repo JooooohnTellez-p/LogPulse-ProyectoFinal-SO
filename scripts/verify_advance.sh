@@ -84,12 +84,12 @@ valgrind --leak-check=full --show-leak-kinds=all --errors-for-leak-kinds=all --e
 rm -f data/vg_test.log output/vg_test.csv
 echo "Valgrind: 0 fugas y 0 errores en loggen, mmap+CSV, read y modo vivo."
 
-echo "=== [7/13] Verificacion de diagrama PDF de 1 pagina ==="
-[ -f arquitectura_avance.pdf ]
-pdf_pages="$(pdfinfo arquitectura_avance.pdf | awk '/^Pages:/ {print $2}')"
-echo "Paginas en arquitectura_avance.pdf: $pdf_pages"
-if [ "$pdf_pages" -ne 1 ]; then
-    echo "ERROR: arquitectura_avance.pdf debe tener exactamente 1 pagina."
+echo "=== [7/13] Verificacion del informe tecnico PDF (10 a 15 paginas) ==="
+[ -f Informe_Tecnico_LogPulse.pdf ]
+pdf_pages="$(pdfinfo Informe_Tecnico_LogPulse.pdf | awk '/^Pages:/ {print $2}')"
+echo "Paginas en Informe_Tecnico_LogPulse.pdf: $pdf_pages"
+if [ "$pdf_pages" -lt 10 ] || [ "$pdf_pages" -gt 15 ]; then
+    echo "ERROR: Informe_Tecnico_LogPulse.pdf debe tener entre 10 y 15 paginas."
     exit 1
 fi
 
